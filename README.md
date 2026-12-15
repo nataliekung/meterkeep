@@ -8,5 +8,10 @@ Built for the Fireworks Ultra-fast Buildathon (Startup track, Dec 14-20, 2026).
 ## How this was built
 
 The product idea and detection design come from my earlier research notes on AI compute abuse.
-All code in this repository was written during the buildathon with a coding agent connected to
-Fireworks Nexus.
+All code in this repository was written during the buildathon.
+
+AI assistance:
+
+- **Fireworks Nexus** (Nexus Auto, via Claude Code): product code and tests.
+- **Claude Code outside Nexus**: the build spec (SPEC.md), code review, deployment and demo
+  materials.
