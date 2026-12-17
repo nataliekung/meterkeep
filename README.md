@@ -12,6 +12,6 @@ All code in this repository was written during the buildathon.
 
 AI assistance:
 
-- **Fireworks Nexus** (Nexus Auto, via Claude Code): product code and tests.
+- **Fireworks Nexus** (open-weight models only, via Claude Code): product code and tests.
 - **Claude Code outside Nexus**: the build spec (SPEC.md), code review, deployment and demo
   materials.
