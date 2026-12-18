@@ -21,8 +21,9 @@ Behavior:
 - The page: pick a demo user (3 preset accounts with keys pasted into `demo-app/keys.local.json`,
   which is git-ignored), a chat box, streamed replies, and a model field (default `mock/small`).
 - Error banners by `error.type`: `meterkeep_challenge` ("Please verify your account to continue"),
-  `meterkeep_blocked` ("This account is blocked"), `meterkeep_budget_exceeded` ("Daily budget
-  reached"), `invalid_api_key` ("Unknown key").
+  `meterkeep_blocked` ("This account is blocked"), `meterkeep_quota_exceeded` ("Daily free quota
+  used up"), `meterkeep_budget_exceeded` ("Daily budget reached"), `invalid_api_key` ("Unknown
+  key"); any other error shows `error.message`.
 - No prompt or reply text is written to disk or to the console.
 
 Done when: with the gateway running, a message from the page gets a streamed reply, and a key that
