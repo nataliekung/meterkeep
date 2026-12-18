@@ -26,8 +26,8 @@ SPEC.md wins and the agent stops to report the conflict.
 
 Rules that apply to every task:
 
-- Do not edit README.md, SPEC.md, AGENTS.md, PLAN.md or anything under `docs/`. Do not edit
-  `demo-app/` except in task T10.
+- Do not edit README.md, SPEC.md, AGENTS.md, PLAN.md, DEMO_APP_PLAN.md, anything under `docs/`
+  or anything under `demo-app/` (the demo app is built separately from DEMO_APP_PLAN.md).
 - Standard library only at runtime. Tests may use `pytest` only.
 - Never log, store or print prompt text, completion text, raw API keys, raw emails or raw device
   and payment fingerprints. Hash or drop them.
@@ -476,28 +476,3 @@ accounts; `/healthz` works with `PORT` set.
 
 Done when: both check commands are green and `uv run meterkeep serve --upstream mock --sim-clock
 --public-dashboard --demo-loop --demo-loop-minutes 1` fills the dashboard within two minutes.
-
-## T10. Demo chat app (MUST, separate session)
-
-Goal: the small chat page used in the demo, built in its own folder by a separate session. It does
-not touch `src/` or `tests/`.
-
-Files: `demo-app/index.html`, `demo-app/server.py`, `demo-app/README.md`, and one line in
-`.gitignore`. Nothing else.
-
-Behavior:
-
-- `python demo-app/server.py --gateway http://127.0.0.1:8787 --port 8000` serves `index.html` and
-  forwards chat requests to the gateway (standard library only). It adds the end-user headers from
-  SPEC.md (`X-Meterkeep-End-User-IP` from the browser's connection, `X-Meterkeep-End-User-Agent`
-  from its `User-Agent`), so it must run on a trusted peer.
-- The page: pick a demo user (3 preset accounts with keys pasted into `demo-app/keys.local.json`,
-  which is git-ignored), a chat box, streamed replies, and a model field (default `mock/small`).
-- Error banners by `error.type`: `meterkeep_challenge` ("Please verify your account to continue"),
-  `meterkeep_blocked` ("This account is blocked"), `meterkeep_budget_exceeded` ("Daily budget
-  reached"), `invalid_api_key` ("Unknown key").
-- No prompt or reply text is written to disk or to the console.
-
-Done when: with the gateway running, a message from the page gets a streamed reply, and a key that
-the gateway challenges shows the challenge banner. `demo-app/keys.local.json` is listed in
-`.gitignore`.

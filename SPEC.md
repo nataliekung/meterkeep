@@ -141,4 +141,4 @@ database: append-only JSONL under `DATA_DIR`. One process.
 3. Dashboard shows each attack flagged with its signals; switch to `enforce`; spend flattens.
 4. Show the audit report and the blind-spot test. Show the Nexus usage for this repo.
 
-A small chat web app for step 1 lives in `demo-app/` (see PLAN.md, task T10).
+A small chat web app for step 1 lives in `demo-app/` (see DEMO_APP_PLAN.md).
