@@ -7,8 +7,9 @@ Built for the Fireworks Ultra-fast Buildathon (Startup track, Dec 14-20, 2026).
 
 ## How this was built
 
-The product idea and detection design come from my earlier research notes on AI compute abuse.
-All code in this repository was written during the buildathon.
+The product idea and detection design come from my earlier research notes and an earlier
+private experiment on AI compute abuse. No code from either is in this repository: all code here
+was written during the buildathon, following [PLAN.md](PLAN.md).
 
 AI assistance:
 
