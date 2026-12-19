@@ -62,6 +62,7 @@ def _cmd_serve(args):
         config.data_dir,
         host=config.host,
         port=config.port,
+        upstream_base=config.upstream_url,
     )
     demo_stop = None
     if config.demo_loop:
@@ -153,6 +154,7 @@ def _build_parser():
     serve.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8787")))
     serve.add_argument("--mode", choices=("shadow", "enforce"), default="shadow")
     serve.add_argument("--upstream", choices=("fireworks", "mock"), default="fireworks")
+    serve.add_argument("--upstream-url", default=None)
     serve.add_argument("--daily-budget-usd", type=float, default=5.0)
     serve.add_argument("--trusted-peer", action="append", default=None)
     serve.add_argument("--client-ip-header", default="X-Meterkeep-End-User-IP")

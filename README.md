@@ -44,6 +44,11 @@ Point an OpenAI-compatible client at `http://127.0.0.1:8787/v1` with a Meterkeep
 Fireworks (`FIREWORKS_API_KEY`), under a hard daily budget cap on real spend
 (`--daily-budget-usd`, default 5).
 
+Any OpenAI-compatible provider works as the upstream: pass `--upstream-url` (or set `MK_UPSTREAM_URL`)
+with its base URL, for example `https://api.openai.com/v1` for OpenAI, `https://api.together.xyz/v1`
+for Together, or `http://127.0.0.1:8000/v1` for a self-hosted vLLM, and put its key in
+`MK_UPSTREAM_API_KEY` (falls back to `FIREWORKS_API_KEY`). The key is never logged.
+
 Start in `--mode shadow` (logs what enforce would do, changes no response), then switch to
 `enforce` from the dashboard or `POST /admin/mode`.
 

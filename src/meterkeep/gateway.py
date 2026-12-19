@@ -120,6 +120,12 @@ def _error_body(error_type, message):
     return json.dumps({"error": {"message": message, "type": error_type}}).encode()
 
 
+def _upstream_key(config):
+    if config.upstream_api_key is not None:
+        return config.upstream_api_key
+    return config.fireworks_api_key
+
+
 def action_for(assessment, mode, containment="explicit"):
     if mode == "shadow":
         return "forward"
@@ -623,7 +629,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
         self, path, body, model, decoy_model, prompt_text, ts, wall_ts, event
     ):
         config = self.server.config
-        api_key = config.fireworks_api_key
+        api_key = _upstream_key(config)
         if not api_key:
             return False
         decoy_body = decoy.capped_body(body, decoy_model)
@@ -845,7 +851,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
         self, path, body, model, max_tokens, prompt_text, ts, wall_ts, event
     ):
         config = self.server.config
-        api_key = config.fireworks_api_key
+        api_key = _upstream_key(config)
         if not api_key:
             event.update(
                 status=502,
