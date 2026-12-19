@@ -28,3 +28,7 @@ def estimate_tokens(text):
 
 def is_mock(model):
     return isinstance(model, str) and model.startswith("mock/")
+
+
+def models():
+    return list(_PRICES)

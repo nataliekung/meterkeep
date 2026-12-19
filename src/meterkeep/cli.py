@@ -1,7 +1,10 @@
 import argparse
 import os
+import secrets
 import sys
 
+from meterkeep.config import Config
+from meterkeep.gateway import make_server
 from meterkeep.keys import PLANS, KeyStore
 from meterkeep.store import Store
 
@@ -38,6 +41,26 @@ def _cmd_keys_list(_args):
     return 0
 
 
+def _cmd_serve(args):
+    config = Config.from_args(args)
+    if not config.admin_token:
+        config.admin_token = secrets.token_urlsafe(24)
+        print(f"admin token: {config.admin_token}", file=sys.stderr)
+    server = make_server(
+        config,
+        config.data_dir,
+        host=config.host,
+        port=config.port,
+    )
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
 def _build_parser():
     parser = argparse.ArgumentParser(prog="meterkeep")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -57,6 +80,17 @@ def _build_parser():
 
     listing = key_commands.add_parser("list", help="list keys")
     listing.set_defaults(func=_cmd_keys_list)
+
+    serve = subparsers.add_parser("serve", help="run the gateway")
+    serve.add_argument("--host", default="127.0.0.1")
+    serve.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8787")))
+    serve.add_argument("--mode", choices=("shadow", "enforce"), default="shadow")
+    serve.add_argument("--upstream", choices=("fireworks", "mock"), default="fireworks")
+    serve.add_argument("--daily-budget-usd", type=float, default=5.0)
+    serve.add_argument("--trusted-peer", action="append", default=None)
+    serve.add_argument("--client-ip-header", default="X-Meterkeep-End-User-IP")
+    serve.add_argument("--sim-clock", action="store_true")
+    serve.set_defaults(func=_cmd_serve)
     return parser
 
 
