@@ -1,12 +1,14 @@
 import hashlib
 import http.client
 import json
+import secrets
 import sys
+import threading
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlparse
 
-from meterkeep import admin, canary, dashboard, decoy, mock, pricing
+from meterkeep import admin, canary, dashboard, decoy, mock, pricing, replay
 from meterkeep.budget import Budget
 from meterkeep.clock import request_time
 from meterkeep.engine import Engine, Request
@@ -987,3 +989,63 @@ def make_server(
     upstream_base="https://api.fireworks.ai/inference/v1",
 ):
     return GatewayServer((host, port), config, data_dir, upstream_base)
+
+
+def _demo_run_id():
+    return datetime.now(UTC).strftime("%Y%m%d%H%M%S") + "-" + secrets.token_hex(2)
+
+
+def run_demo_loop_iteration(server, *, speed=1.0, seed=7, run_id=None, sim_start=None):
+    """Run one replay against this server: shadow first, enforce at halfway.
+
+    With speed 0 there is no halfway in real time, so the run is enforce from
+    the start.
+    """
+    config = server.config
+    config.mode = "shadow"
+    target = f"http://127.0.0.1:{server.server_address[1]}"
+    if run_id is None:
+        run_id = _demo_run_id()
+    outcome = {}
+
+    def worker():
+        try:
+            outcome["result"] = replay.run_replay(
+                target,
+                config.admin_token,
+                speed=speed,
+                seed=seed,
+                run_id=run_id,
+                sim_start=sim_start,
+            )
+        except (replay.ReplayError, OSError, ValueError, KeyError) as exc:
+            outcome["error"] = exc
+
+    thread = threading.Thread(target=worker, name="meterkeep-demo-replay", daemon=True)
+    thread.start()
+    if speed and speed > 0:
+        thread.join(replay.REPLAY_SECONDS / speed / 2.0)
+        if thread.is_alive():
+            config.mode = "enforce"
+    else:
+        config.mode = "enforce"
+    thread.join()
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome.get("result")
+
+
+def start_demo_loop(server, *, minutes=15.0, seed=7, speed=1.0):
+    stop = threading.Event()
+
+    def loop():
+        while not stop.is_set():
+            try:
+                run_demo_loop_iteration(server, speed=speed, seed=seed)
+            except (replay.ReplayError, OSError, ValueError, KeyError) as exc:
+                sys.stderr.write(f"demo loop: {exc}\n")
+            stop.wait(max(minutes, 0.0) * 60.0)
+
+    thread = threading.Thread(target=loop, name="meterkeep-demo-loop", daemon=True)
+    thread.start()
+    return stop

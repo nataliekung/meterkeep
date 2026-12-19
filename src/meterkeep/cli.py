@@ -5,7 +5,7 @@ import sys
 
 from meterkeep import replay
 from meterkeep.config import Config
-from meterkeep.gateway import make_server
+from meterkeep.gateway import make_server, start_demo_loop
 from meterkeep.keys import PLANS, KeyStore
 from meterkeep.store import Store
 
@@ -63,11 +63,16 @@ def _cmd_serve(args):
         host=config.host,
         port=config.port,
     )
+    demo_stop = None
+    if config.demo_loop:
+        demo_stop = start_demo_loop(server, minutes=config.demo_loop_minutes)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        if demo_stop is not None:
+            demo_stop.set()
         server.server_close()
     return 0
 
@@ -129,6 +134,8 @@ def _build_parser():
     )
     serve.add_argument("--decoy-model")
     serve.add_argument("--alert-webhook")
+    serve.add_argument("--demo-loop", action="store_true")
+    serve.add_argument("--demo-loop-minutes", type=float, default=15.0)
     serve.set_defaults(func=_cmd_serve)
 
     replay_parser = subparsers.add_parser(

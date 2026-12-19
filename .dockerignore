@@ -1,0 +1,5 @@
+data/
+report/
+.git
+.env
+__pycache__

@@ -23,13 +23,17 @@ class Config:
     containment: str = "silent"
     decoy_model: str | None = None
     alert_webhook: str | None = None
+    demo_loop: bool = False
+    demo_loop_minutes: float = 15.0
 
     @classmethod
     def from_args(cls, args):
         trusted = args.trusted_peer or list(DEFAULT_TRUSTED_PEERS)
         return cls(
             data_dir=os.environ.get("DATA_DIR") or "./data",
-            fireworks_api_key=os.environ.get("FIREWORKS_API_KEY"),
+            fireworks_api_key=(
+                None if args.upstream == "mock" else os.environ.get("FIREWORKS_API_KEY")
+            ),
             admin_token=os.environ.get("MK_ADMIN_TOKEN", ""),
             host=args.host,
             port=args.port,
@@ -45,4 +49,6 @@ class Config:
             containment=args.containment,
             decoy_model=args.decoy_model,
             alert_webhook=args.alert_webhook,
+            demo_loop=args.demo_loop,
+            demo_loop_minutes=args.demo_loop_minutes,
         )
