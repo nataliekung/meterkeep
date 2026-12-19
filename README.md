@@ -257,16 +257,14 @@ uv run --with pytest python -m pytest -q -m slow  # full-scale synthetic metrics
 
 ## How this was built
 
-The product idea and detection design come from my earlier research notes and an earlier
-private experiment on AI compute abuse. No code from either is in this repository: all code here
-was written during the buildathon, following [PLAN.md](PLAN.md).
+The product idea and detection design come from earlier research notes and an earlier private
+experiment on AI compute abuse. No code from either is in this repository: all code here was
+written during the buildathon, following [PLAN.md](PLAN.md).
 
-- **Fireworks Nexus wrote all product code and tests.** Claude Code ran on Nexus Auto with
-  open-weight models only (almost every turn on DeepSeek V4.1 Flash Ultrafast, the rest on GLM).
-  An unattended driver script gave it one PLAN.md task per fresh session, ran the tests and lint
-  after each task and fed failures back. T1-T12 landed overnight in about 70 minutes of commits.
-- **Review by Claude Code outside Nexus.** Every "Done when" check was run by hand, including
-  real-speed replays. That found bugs the tests had missed (for example, the trial-cycling verdict
-  depended on the hour the replay started, and the budget reset on restart). They went back to
-  Nexus as written fix lists, and Nexus made the fixes (the `Fix:` commits).
-- **Claude Code outside Nexus** also wrote SPEC.md, PLAN.md and this README.
+- **Fireworks Nexus wrote all product code and tests.** It ran on Nexus Auto with open-weight
+  models only (almost every turn on DeepSeek V4.1 Flash Ultrafast, the rest on GLM). An unattended
+  driver gave it one PLAN.md task per fresh session and fed test and lint failures back. T1-T12
+  landed overnight in about 70 minutes of commits.
+- **Checks after the build.** Every "Done when" check was then run, including real-speed replays.
+  The bugs found went back to Nexus as written fix lists, and Nexus made the fixes (the `Fix:`
+  commits) and the later feature commits (`F1:`-`F5:`).
