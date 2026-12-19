@@ -176,6 +176,15 @@ what containment can save, and the replay ratio estimates the share of it that s
 avoids. The hard synthetic set shows the other side of that ceiling: farms linked by one weak
 identifier and quiet key thefts are missed (recall 0.000 on both).
 
+On the bundled synthetic set (seed 7, 1400 accounts, 30 days), the headline reads "Flagged accounts
+spent $22.58 of $27.29 in this log (82.7%)"; this is synthetic data, not real traffic. Reproduce it
+with:
+
+```bash
+uv run meterkeep synth --days 30 --accounts 1400 --seed 7 --out data/synth
+uv run meterkeep audit --signups data/synth/signups.jsonl --usage data/synth/usage.jsonl --out report/
+```
+
 ## Known blind spot
 
 A **slow-drip farm** (signups spread over days, residential IPs, browser agents, human pacing, each
