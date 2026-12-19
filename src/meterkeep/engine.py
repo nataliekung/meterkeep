@@ -726,6 +726,8 @@ class Findings:
     key_alerts: dict[str, dict] = field(default_factory=dict)
     groups: list[dict] = field(default_factory=list)
     relays: list[dict] = field(default_factory=list)
+    spend: dict = field(default_factory=dict)
+    account_spend: dict[str, float] = field(default_factory=dict)
 
 
 VERDICT_SIGNALS = ("farm_group", "trial_cycling_group", "relay")
@@ -863,11 +865,27 @@ def run_offline(signups, usage, config):
         findings = Findings()
         first_event = {}
         relay_pairs = {}
+        account_spend: dict[str, float] = {}
+        total_spend = 0.0
 
         ordered = sorted(usage, key=lambda row: parse_time(row["ts"]))
         for row in ordered:
             ts = parse_time(row["ts"])
             record = records[row["key_id"]]
+            raw_cost = row.get("cost_usd")
+            row_cost = (
+                float(raw_cost)
+                if raw_cost is not None
+                else pricing.cost(
+                    row.get("model") or "",
+                    int(row.get("prompt_tokens") or 0),
+                    int(row.get("completion_tokens") or 0),
+                )
+            )
+            total_spend += row_cost
+            account_spend[record.account_id] = (
+                account_spend.get(record.account_id, 0.0) + row_cost
+            )
             ip = row.get("ip") or "unknown"
             country = row.get("country") or "??"
             country = (
@@ -966,10 +984,23 @@ def run_offline(signups, usage, config):
                 "size": group["size"],
                 "shared": list(group["shared"]),
                 "members": list(group["members"]),
+                "spend_usd": sum(
+                    account_spend.get(member, 0.0) for member in group["members"]
+                ),
             }
         findings.groups = sorted(unique_groups.values(), key=lambda item: item["id"])
         findings.relays = sorted(
             relay_pairs.values(),
             key=lambda item: (item["network"], item["ua_family"]),
         )
+        flagged_spend = sum(
+            account_spend.get(account_id, 0.0)
+            for account_id in findings.flagged_accounts
+        )
+        findings.account_spend = account_spend
+        findings.spend = {
+            "total_usd": total_spend,
+            "flagged_usd": flagged_spend,
+            "flagged_share": flagged_spend / total_spend if total_spend > 0 else 0.0,
+        }
         return findings

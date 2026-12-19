@@ -224,10 +224,16 @@ def build_findings(findings):
             }
         )
     return {
+        "spend": {
+            "total_usd": findings.spend.get("total_usd", 0.0),
+            "flagged_usd": findings.spend.get("flagged_usd", 0.0),
+            "flagged_share": findings.spend.get("flagged_share", 0.0),
+        },
         "flagged_accounts": [
             {
                 "account_id": account_id,
                 "first_flagged_at": findings.flagged_accounts[account_id].isoformat(),
+                "spend_usd": findings.account_spend.get(account_id, 0.0),
             }
             for account_id in sorted(findings.flagged_accounts)
         ],
@@ -242,6 +248,12 @@ def build_findings(findings):
 
 def _e(value):
     return html.escape(str(value), quote=True)
+
+
+def _money(value):
+    if value == 0 or abs(value) >= 1:
+        return f"${value:,.2f}"
+    return f"${value:.4f}"
 
 
 def _table(headers, rows):
@@ -288,6 +300,12 @@ def render_report(findings):
         f"<li><strong>{_e(title)}.</strong> {_e(text)}</li>"
         for title, text in NOT_DETECTABLE
     )
+    spend = findings["spend"]
+    headline = (
+        f"Flagged accounts spent {_money(spend['flagged_usd'])} of "
+        f"{_money(spend['total_usd'])} in this log "
+        f"({spend['flagged_share'] * 100:.1f}%)"
+    )
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -324,6 +342,7 @@ body {{
 h1, h2 {{ margin-top: 1.6em; }}
 h1 {{ margin-top: 0; }}
 p {{ color: var(--muted); }}
+.headline {{ color: var(--fg); font-size: 17px; font-weight: 600; }}
 table {{ border-collapse: collapse; width: 100%; margin: 12px 0; }}
 th, td {{
   border: 1px solid var(--line);
@@ -337,6 +356,8 @@ td {{ font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13
 </head>
 <body>
 <h1>Meterkeep audit report</h1>
+<p class="headline">{_e(headline)}</p>
+<p>This is the spend that went to accounts Meterkeep flags in this log, not a guaranteed saving.</p>
 <p>Flagged {len(findings["flagged_accounts"])} accounts, alerted on
 {len(findings["alerted_keys"])} keys, linked {len(findings["groups"])} groups,
 detected {len(findings["relays"])} relays.</p>

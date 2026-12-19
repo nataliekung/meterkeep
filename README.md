@@ -144,7 +144,9 @@ uv run meterkeep audit --signups signups.csv --usage usage.csv --out report/
 ```
 
 Reads signup and usage logs (CSV or JSONL, formats in SPEC.md), runs the same engine as the gateway
-and writes `report/findings.json` and a self-contained `report/report.html`.
+and writes `report/findings.json` and a self-contained `report/report.html`. The report opens with a
+headline of the form "Flagged accounts spent $X of $Y in this log (Z%)": the share of logged spend
+that went to the accounts Meterkeep flags, which is the spend at risk rather than a guaranteed saving.
 
 ## Deploy on one host
 
