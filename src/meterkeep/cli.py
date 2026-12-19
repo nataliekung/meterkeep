@@ -3,6 +3,7 @@ import os
 import secrets
 import sys
 
+from meterkeep import replay
 from meterkeep.config import Config
 from meterkeep.gateway import make_server
 from meterkeep.keys import PLANS, KeyStore
@@ -61,6 +62,24 @@ def _cmd_serve(args):
     return 0
 
 
+def _cmd_replay(args):
+    try:
+        result = replay.run_replay(
+            args.target,
+            args.admin_token,
+            speed=args.speed,
+            seed=args.seed,
+            run_id=args.run_id,
+            sim_start=args.sim_start,
+            real_model=args.real_model,
+        )
+    except replay.ReplayError as exc:
+        print(str(exc), file=sys.stderr)
+        return exc.exit_code
+    print(replay.format_result(result))
+    return 0
+
+
 def _build_parser():
     parser = argparse.ArgumentParser(prog="meterkeep")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -93,6 +112,18 @@ def _build_parser():
     serve.add_argument("--free-quota", type=int, default=20000)
     serve.add_argument("--trial-quota", type=int, default=50000)
     serve.set_defaults(func=_cmd_serve)
+
+    replay_parser = subparsers.add_parser(
+        "replay", help="drive the attack replay against a gateway"
+    )
+    replay_parser.add_argument("--target", required=True)
+    replay_parser.add_argument("--admin-token", required=True)
+    replay_parser.add_argument("--speed", type=float, default=1.0)
+    replay_parser.add_argument("--seed", type=int, default=7)
+    replay_parser.add_argument("--run-id")
+    replay_parser.add_argument("--sim-start")
+    replay_parser.add_argument("--real-model")
+    replay_parser.set_defaults(func=_cmd_replay)
     return parser
 
 

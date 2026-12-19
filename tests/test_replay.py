@@ -1,0 +1,127 @@
+import threading
+from datetime import UTC, datetime
+
+import pytest
+
+from meterkeep import replay, scenario
+from meterkeep.clock import parse_time
+from meterkeep.config import Config
+from meterkeep.gateway import make_server
+from meterkeep.store import Store
+
+SIM_START = datetime(2026, 12, 1, 0, 0, tzinfo=UTC)
+
+
+def test_every_account_matches_expected_code(replay_run):
+    for population in replay_run.result.populations:
+        assert population.ok, (population.name, population.mismatches)
+
+
+def test_leaked_key_office_requests_stay_allow(replay_run):
+    account_id = replay_run.result.population("leaked_key").accounts[0]
+    events = [
+        event
+        for event in Store(replay_run.data_dir).read("events")
+        if event["account_id"] == account_id
+    ]
+    office_network = events[0]["network"]
+    office_events = [event for event in events if event["network"] == office_network]
+    assert office_events
+    assert all(event["decision"] == "allow" for event in office_events)
+
+    quarantine_starts = [
+        parse_time(event["ts"])
+        for event in events
+        if event["off_home"] and event["decision"] in ("challenge", "block")
+    ]
+    assert quarantine_starts
+    first_quarantine = min(quarantine_starts)
+    during_quarantine = [
+        event for event in office_events if parse_time(event["ts"]) > first_quarantine
+    ]
+    assert during_quarantine
+    assert all(event["decision"] == "allow" for event in during_quarantine)
+
+
+def test_slow_drip_farm_is_a_documented_blind_spot(replay_run):
+    """A slow-drip farm cannot be seen in per-app logs: each account has its
+    own residential network, a normal browser, human pacing, low spend under
+    half the quota and no shared strong identifier, so the gateway has no
+    signal that links the accounts or flags any of them."""
+    population = replay_run.result.population("slow_drip")
+    assert population.expected == "blind_spot"
+    assert population.ok
+    for account_id in population.accounts:
+        view = replay_run.result.views[account_id]
+        assert view["max_decision"] == "allow"
+
+
+def test_build_is_deterministic():
+    first = scenario.build(7, "run-a", SIM_START)
+    second = scenario.build(7, "run-a", SIM_START)
+    assert first.steps == second.steps
+
+
+def _identifiers(built):
+    values = set()
+    for step in built.steps:
+        if step.kind == "create":
+            for name in ("email", "device_id", "payment_fingerprint", "ip"):
+                if step.payload.get(name):
+                    values.add(step.payload[name])
+        else:
+            values.add(step.payload["ip"])
+    return values
+
+
+def test_two_run_ids_share_no_identifiers():
+    first = scenario.build(7, "run-a", SIM_START)
+    second = scenario.build(7, "run-b", SIM_START)
+    assert _identifiers(first).isdisjoint(_identifiers(second))
+
+
+def test_scenario_has_at_most_5000_steps():
+    built = scenario.build(7, "run-a", SIM_START)
+    assert len(built.steps) <= scenario.MAX_STEPS
+
+
+def test_fixture_run_takes_under_40_seconds(replay_run):
+    assert replay_run.elapsed < 40
+
+
+def test_replay_guard_rejects_gateway_without_sim_clock(tmp_path):
+    data_dir = tmp_path / "data"
+    config = Config(
+        data_dir=str(data_dir),
+        admin_token="devtoken",
+        upstream="mock",
+        mode="enforce",
+        sim_clock=False,
+    )
+    server = make_server(
+        config,
+        data_dir,
+        host="127.0.0.1",
+        port=0,
+        upstream_base="http://127.0.0.1:1/unused",
+    )
+    thread = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
+    )
+    thread.start()
+    target = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        with pytest.raises(replay.ReplayError) as caught:
+            replay.run_replay(
+                target,
+                "devtoken",
+                speed=0,
+                seed=7,
+                run_id="guard-run",
+                sim_start=SIM_START,
+            )
+        assert caught.value.exit_code == 2
+        assert "does not accept simulated time" in str(caught.value)
+    finally:
+        server.shutdown()
+        server.server_close()
