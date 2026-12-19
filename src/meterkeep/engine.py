@@ -1,0 +1,268 @@
+import threading
+from dataclasses import dataclass
+from datetime import UTC, datetime
+
+from meterkeep.clock import parse_time
+from meterkeep.identity import Identity
+from meterkeep.keys import KeyRecord
+from meterkeep.score import SIGNAL_ORDER, combine, decide
+from meterkeep.state import (
+    HOME_WINDOW,
+    HOP_COUNTRIES_LIMIT,
+    HOP_NETWORKS_LIMIT,
+    QUARANTINE_WINDOW,
+    QUOTA_SPEED_FRACTION,
+    QUOTA_SPEED_WINDOW,
+    REQUEST_WINDOW,
+    RPM_WINDOW_COUNT,
+    THROTTLE_MAX_TOKENS,
+    YOUNG_WINDOW,
+    AccountState,
+    KeyState,
+    State,
+    hour_of,
+)
+
+
+@dataclass
+class Request:
+    ts: datetime
+    key: KeyRecord
+    model: str
+    max_tokens: int | None
+    prompt_tokens_est: int
+    identity: Identity
+    prompt_hash: str
+
+
+@dataclass
+class Assessment:
+    score: float
+    decision: str
+    signals: list[str]
+    off_home: bool
+    quota_exceeded: bool
+    max_tokens_cap: int | None
+    confirmed: bool = False
+
+
+def _as_utc(ts):
+    if ts.tzinfo is None:
+        return ts.replace(tzinfo=UTC)
+    return ts.astimezone(UTC)
+
+
+def _is_probe(event):
+    served = event.get("served")
+    if served not in ("upstream", "mock"):
+        return False
+    max_tokens = event.get("max_tokens")
+    completion_tokens = event.get("completion_tokens") or 0
+    upstream_status = event.get("upstream_status")
+    return (
+        (max_tokens is not None and max_tokens <= 1)
+        or completion_tokens <= 1
+        or (upstream_status is not None and 400 <= upstream_status < 500)
+    )
+
+
+class Engine:
+    def __init__(self, store, keys, config):
+        self.store = store
+        self.keys = keys
+        self.config = config
+        self._lock = threading.RLock()
+        self._state = State()
+        self._key_records: dict[str, KeyRecord] = {}
+        self._rebuild()
+
+    def _base_quota(self, plan):
+        if plan == "free":
+            return self.config.free_quota
+        if plan == "trial":
+            return self.config.trial_quota
+        return None
+
+    def _refresh_keys(self):
+        for record in self.keys.all_keys():
+            self._key_records[record.key_id] = record
+            if record.account_id not in self._state.accounts:
+                self._state.accounts[record.account_id] = AccountState(
+                    plan=record.plan, created_at=record.account_created_at
+                )
+
+    def _rebuild(self):
+        self._refresh_keys()
+        for account_id, signup in self.keys.signups().items():
+            if account_id not in self._state.accounts:
+                self._state.accounts[account_id] = AccountState(
+                    plan=signup.get("plan", "free"),
+                    created_at=parse_time(signup["created_at"]),
+                )
+        for event in self.store.read("events"):
+            self._apply_event(event, persist=False)
+
+    def _ensure_key(self, key_id, record=None):
+        key_state = self._state.keys.get(key_id)
+        if key_state is not None:
+            return key_state
+        if record is None:
+            record = self._key_records.get(key_id)
+            if record is None:
+                self._refresh_keys()
+                record = self._key_records.get(key_id)
+        if record is None:
+            created_at = datetime(1970, 1, 1, tzinfo=UTC)
+        else:
+            created_at = record.key_created_at
+            if record.account_id not in self._state.accounts:
+                self._state.accounts[record.account_id] = AccountState(
+                    plan=record.plan, created_at=record.account_created_at
+                )
+        key_state = KeyState(key_created_at=created_at)
+        self._state.keys[key_id] = key_state
+        return key_state
+
+    def _ensure_account(self, account_id, key_state):
+        account = self._state.accounts.get(account_id)
+        if account is None:
+            account = AccountState(plan="free", created_at=key_state.key_created_at)
+            self._state.accounts[account_id] = account
+        return account
+
+    def assess(self, req):
+        with self._lock:
+            key_state = self._ensure_key(req.key.key_id, req.key)
+            account = self._ensure_account(req.key.account_id, key_state)
+            ts = _as_utc(req.ts)
+            self._state.prune_account(account, ts)
+            self._state.prune_key(key_state, ts)
+
+            network = req.identity.network
+            within_home_window = ts <= key_state.key_created_at + HOME_WINDOW
+            off_home = not within_home_window and network not in key_state.home_networks
+            quarantined = (
+                off_home
+                and key_state.quarantined_until is not None
+                and ts < key_state.quarantined_until
+            )
+
+            if quarantined:
+                signals = ["quarantined_key"]
+                score = 1.0
+                decision = "block"
+            else:
+                fired = []
+                if off_home:
+                    if self._state.has_probe_cluster(key_state, ts):
+                        fired.append("key_probed")
+                    hour = hour_of(ts)
+                    gate = self._state.probe_in_hour(
+                        key_state, hour
+                    ) or self._state.cost_gate_open(account, hour, ts)
+                    if gate:
+                        networks = set(account.networks_by_hour.get(hour, ()))
+                        networks.add(network)
+                        countries = set(account.countries_by_hour.get(hour, ()))
+                        countries.add(req.identity.country)
+                        if len(networks) > HOP_NETWORKS_LIMIT:
+                            fired.append("hop_networks")
+                        if len(countries) > HOP_COUNTRIES_LIMIT:
+                            fired.append("hop_countries")
+                if account.plan in ("free", "trial"):
+                    cutoff = ts - REQUEST_WINDOW
+                    recent = sum(1 for t in account.request_times if cutoff < t <= ts)
+                    if recent + 1 > RPM_WINDOW_COUNT:
+                        fired.append("rpm")
+                if account.quota_speed:
+                    fired.append("quota_speed")
+                if ts < account.created_at + YOUNG_WINDOW:
+                    fired.append("young")
+                signals = [name for name in SIGNAL_ORDER if name in fired]
+                score = combine(signals)
+                decision = decide(score)
+
+            base_quota = self._base_quota(account.plan)
+            if base_quota is None:
+                quota_exceeded = False
+            else:
+                effective = base_quota / 2 if decision == "throttle" else base_quota
+                tokens_today = account.tokens_by_day.get(ts.date(), 0)
+                quota_exceeded = tokens_today >= effective
+            max_tokens_cap = THROTTLE_MAX_TOKENS if decision == "throttle" else None
+            return Assessment(
+                score=score,
+                decision=decision,
+                signals=signals,
+                off_home=off_home,
+                quota_exceeded=quota_exceeded,
+                max_tokens_cap=max_tokens_cap,
+            )
+
+    def record(self, event):
+        with self._lock:
+            self._apply_event(event, persist=True)
+
+    def _apply_event(self, event, persist):
+        ts = parse_time(event["ts"])
+        key_state = self._ensure_key(event["key_id"])
+        account = self._ensure_account(event["account_id"], key_state)
+        self._state.prune_account(account, ts)
+        self._state.prune_key(key_state, ts)
+
+        probe = _is_probe(event)
+        event["probe"] = probe
+
+        account.request_times.append(ts)
+        day = ts.date()
+        account.tokens_by_day[day] = (
+            account.tokens_by_day.get(day, 0)
+            + int(event.get("prompt_tokens") or 0)
+            + int(event.get("completion_tokens") or 0)
+        )
+        hour = hour_of(ts)
+        network = event.get("network")
+        if network:
+            account.networks_by_hour.setdefault(hour, set()).add(network)
+        country = event.get("country")
+        if country:
+            account.countries_by_hour.setdefault(hour, set()).add(country)
+        cost = float(event.get("cost_usd") or 0.0)
+        account.cost_by_hour[hour] = account.cost_by_hour.get(hour, 0.0) + cost
+
+        if account.plan in ("free", "trial") and not account.quota_speed:
+            created = account.created_at
+            if created <= ts <= created + QUOTA_SPEED_WINDOW:
+                quota = self._base_quota(account.plan)
+                if (
+                    quota
+                    and account.tokens_by_day.get(day, 0)
+                    >= QUOTA_SPEED_FRACTION * quota
+                ):
+                    account.quota_speed = True
+
+        score = float(event.get("score") or 0.0)
+        decision = event.get("decision") or "allow"
+        signals = list(event.get("signals") or [])
+        account.last_score = score
+        account.last_decision = decision
+        account.last_signals = signals
+        if score > account.max_score:
+            account.max_score = score
+            account.max_decision = decision
+        account.signals_seen.update(signals)
+
+        if network and ts <= key_state.key_created_at + HOME_WINDOW:
+            key_state.home_networks.add(network)
+        if probe and event.get("off_home") and network:
+            key_state.probes.setdefault(network, []).append(ts)
+        if event.get("off_home") and decision in ("challenge", "block"):
+            until = ts + QUARANTINE_WINDOW
+            if (
+                key_state.quarantined_until is None
+                or until > key_state.quarantined_until
+            ):
+                key_state.quarantined_until = until
+
+        if persist:
+            self.store.append("events", event)

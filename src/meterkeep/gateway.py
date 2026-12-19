@@ -9,6 +9,7 @@ from urllib.parse import urlparse
 from meterkeep import mock, pricing
 from meterkeep.budget import Budget
 from meterkeep.clock import request_time
+from meterkeep.engine import Engine, Request
 from meterkeep.identity import identify, is_trusted
 from meterkeep.keys import KeyStore
 from meterkeep.mock import CHAT_PATH, COMPLETIONS_PATH
@@ -137,6 +138,7 @@ class GatewayServer(ThreadingHTTPServer):
         self.config = config
         self.store = Store(data_dir)
         self.keys = KeyStore(self.store)
+        self.engine = Engine(self.store, self.keys, config)
         self.budget = Budget(config.daily_budget_usd)
         self.upstream_base = upstream_base
 
@@ -260,6 +262,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
             else None
         )
         prompt_text = _prompt_text(path, body)
+        prompt_hash = _prompt_hash(path, body)
+        prompt_tokens_est = pricing.estimate_tokens(prompt_text)
         event = {
             "ts": ts.isoformat(),
             "wall_ts": wall_ts.isoformat(),
@@ -281,7 +285,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
             "country": identity.country,
             "ua_family": identity.ua_family,
             "header_order": identity.header_order,
-            "prompt_hash": _prompt_hash(path, body),
+            "prompt_hash": prompt_hash,
             "off_home": False,
             "probe": False,
             "mode": config.mode,
@@ -291,10 +295,62 @@ class GatewayHandler(BaseHTTPRequestHandler):
             "would_save_usd": 0,
             "avoided_usd": 0,
         }
+        request = Request(
+            ts=ts,
+            key=record,
+            model=model,
+            max_tokens=max_tokens,
+            prompt_tokens_est=prompt_tokens_est,
+            identity=identity,
+            prompt_hash=prompt_hash,
+        )
+        assessment = server.engine.assess(request)
+        event.update(
+            off_home=assessment.off_home,
+            decision=assessment.decision,
+            signals=list(assessment.signals),
+            score=assessment.score,
+        )
+        action = action_for(assessment, config.mode)
         try:
-            self._serve(path, body, model, max_tokens, prompt_text, ts, event)
+            if action == "forward":
+                forward_body = body
+                forward_max = max_tokens
+                cap = assessment.max_tokens_cap
+                if cap is not None and (max_tokens is None or max_tokens > cap):
+                    forward_body = dict(body)
+                    forward_body["max_tokens"] = cap
+                    forward_max = cap
+                    event["max_tokens"] = cap
+                self._serve(
+                    path, forward_body, model, forward_max, prompt_text, ts, event
+                )
+            else:
+                self._refuse(action, model, max_tokens, prompt_tokens_est, event)
         finally:
-            server.store.append("events", event)
+            if config.mode == "shadow" and assessment.decision in (
+                "challenge",
+                "block",
+            ):
+                event["would_save_usd"] = event["cost_usd"]
+            server.engine.record(event)
+
+    def _refuse(self, action, model, max_tokens, prompt_tokens_est, event):
+        if action == "block":
+            status, error_type = 403, "meterkeep_blocked"
+            message = "This key cannot be used."
+        elif action == "challenge":
+            status, error_type = 429, "meterkeep_challenge"
+            message = "Additional verification is required."
+        else:
+            status, error_type = 429, "meterkeep_quota_exceeded"
+            message = "Daily quota reached."
+        event.update(status=status, served="refused", error_type=error_type)
+        if action in ("block", "challenge"):
+            event["avoided_usd"] = pricing.worst_case(
+                model, prompt_tokens_est, max_tokens, default_max=512
+            )
+        self._error(status, error_type, message)
 
     def _serve(self, path, body, model, max_tokens, prompt_text, ts, event):
         config = self.server.config

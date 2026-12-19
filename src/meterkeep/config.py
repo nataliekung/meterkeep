@@ -17,6 +17,8 @@ class Config:
     trusted_peer: list[str] = field(default_factory=lambda: list(DEFAULT_TRUSTED_PEERS))
     client_ip_header: str = "X-Meterkeep-End-User-IP"
     sim_clock: bool = False
+    free_quota: int = 20000
+    trial_quota: int = 50000
 
     @classmethod
     def from_args(cls, args):
@@ -33,4 +35,6 @@ class Config:
             trusted_peer=list(trusted),
             client_ip_header=args.client_ip_header,
             sim_clock=args.sim_clock,
+            free_quota=args.free_quota,
+            trial_quota=args.trial_quota,
         )

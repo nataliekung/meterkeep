@@ -90,6 +90,8 @@ def _build_parser():
     serve.add_argument("--trusted-peer", action="append", default=None)
     serve.add_argument("--client-ip-header", default="X-Meterkeep-End-User-IP")
     serve.add_argument("--sim-clock", action="store_true")
+    serve.add_argument("--free-quota", type=int, default=20000)
+    serve.add_argument("--trial-quota", type=int, default=50000)
     serve.set_defaults(func=_cmd_serve)
     return parser
 

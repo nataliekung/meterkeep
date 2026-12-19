@@ -227,8 +227,8 @@ def test_non_streaming_passthrough_bills_usage(tmp_path, upstream):
         assert event["max_tokens"] == 20
         assert event["mode"] == "shadow"
         assert event["decision"] == "allow"
-        assert event["signals"] == []
-        assert event["score"] == 0
+        assert event["signals"] == ["young"]
+        assert event["score"] == pytest.approx(0.1)
         assert event["would_save_usd"] == 0
         assert event["avoided_usd"] == 0
         assert event["off_home"] is False
