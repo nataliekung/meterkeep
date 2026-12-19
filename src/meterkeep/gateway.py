@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlparse
 
-from meterkeep import admin, mock, pricing
+from meterkeep import admin, dashboard, mock, pricing
 from meterkeep.budget import Budget
 from meterkeep.clock import request_time
 from meterkeep.engine import Engine, Request
@@ -157,6 +157,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path.startswith("/admin"):
             return self._admin(path)
+        if path in ("/dashboard", "/dashboard/data.json"):
+            return self._dashboard(path)
         if self.command == "GET":
             if path == "/healthz":
                 return self._healthz()
@@ -198,6 +200,30 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 return self._error(404, "not_found", "Account not found.")
             return self._send(200, json.dumps(view).encode())
         return self._error(404, "invalid_request_error", "Not found.")
+
+    def _dashboard(self, path):
+        if self.command != "GET":
+            return self._error(405, "invalid_request_error", "Method not allowed.")
+        config = self.server.config
+        authorized = admin.check_token(self.headers, config.admin_token)
+        if not config.public_dashboard and not authorized:
+            if path == "/dashboard":
+                return self._send(
+                    401,
+                    dashboard.page().encode(),
+                    content_type="text/html; charset=utf-8",
+                )
+            return self._error(
+                401, "invalid_admin_token", "A valid admin token is required."
+            )
+        if path == "/dashboard":
+            return self._send(
+                200,
+                dashboard.page().encode(),
+                content_type="text/html; charset=utf-8",
+            )
+        data = self.server.engine.snapshot()
+        return self._send(200, json.dumps(data).encode())
 
     def _admin_body(self):
         raw_body = self._read_body()

@@ -19,6 +19,7 @@ class Config:
     sim_clock: bool = False
     free_quota: int = 20000
     trial_quota: int = 50000
+    public_dashboard: bool = False
 
     @classmethod
     def from_args(cls, args):
@@ -37,4 +38,5 @@ class Config:
             sim_clock=args.sim_clock,
             free_quota=args.free_quota,
             trial_quota=args.trial_quota,
+            public_dashboard=args.public_dashboard,
         )

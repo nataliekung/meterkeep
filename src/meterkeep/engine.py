@@ -1,6 +1,6 @@
 import threading
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from meterkeep import linking, relay
 from meterkeep.clock import parse_time
@@ -77,6 +77,13 @@ class Engine:
         self._key_records: dict[str, KeyRecord] = {}
         self._groups: dict[str, dict] = {}
         self._links_dirty = True
+        self._series: dict[datetime, dict] = {}
+        self._spend_by_day: dict = {}
+        self._decisions = {
+            name: 0 for name in ("allow", "throttle", "challenge", "block")
+        }
+        self._would_save = {"real": 0.0, "simulated": 0.0}
+        self._avoided = {"real": 0.0, "simulated": 0.0}
         self._rebuild()
 
     def _base_quota(self, plan):
@@ -291,6 +298,8 @@ class Engine:
         cost = float(event.get("cost_usd") or 0.0)
         account.cost_by_hour[hour] = account.cost_by_hour.get(hour, 0.0) + cost
         account.requests += 1
+        simulated = bool(event.get("simulated"))
+        self._add_dashboard_cost(event, ts, cost, simulated)
         served = event.get("served") or ""
         account.served_counts[served] = account.served_counts.get(served, 0) + 1
         account.cost_total += cost
@@ -329,6 +338,8 @@ class Engine:
             account.max_score = score
             account.max_decision = decision
         account.signals_seen.update(signals)
+        if persist:
+            self._add_dashboard_decision(event, decision, simulated)
 
         if network and ts <= key_state.key_created_at + HOME_WINDOW:
             key_state.home_networks.add(network)
@@ -356,6 +367,124 @@ class Engine:
 
         if persist:
             self.store.append("events", event)
+
+    def _add_dashboard_cost(self, event, ts, cost, simulated):
+        wall_ts = parse_time(event["wall_ts"]) if event.get("wall_ts") else ts
+        wall_ts = _as_utc(wall_ts)
+        minute = wall_ts.replace(second=0, microsecond=0)
+        bucket = self._series.get(minute)
+        if bucket is None:
+            bucket = {"requests": 0, "spend_usd": 0.0, "simulated_usd": 0.0}
+            self._series[minute] = bucket
+        bucket["requests"] += 1
+        day = self._spend_by_day.get(wall_ts.date())
+        if day is None:
+            day = {"real_usd": 0.0, "simulated_usd": 0.0}
+            self._spend_by_day[wall_ts.date()] = day
+        if simulated:
+            bucket["simulated_usd"] += cost
+            day["simulated_usd"] += cost
+        else:
+            bucket["spend_usd"] += cost
+            day["real_usd"] += cost
+
+    def _add_dashboard_decision(self, event, decision, simulated):
+        if decision in self._decisions:
+            self._decisions[decision] += 1
+        part = "simulated" if simulated else "real"
+        if event.get("mode") == "shadow" and decision in ("challenge", "block"):
+            self._would_save[part] += float(event.get("would_save_usd") or 0.0)
+        self._avoided[part] += float(event.get("avoided_usd") or 0.0)
+
+    def snapshot(self):
+        with self._lock:
+            self._refresh_keys()
+            self._ensure_links()
+            now = datetime.now(UTC)
+            current_minute = now.replace(second=0, microsecond=0)
+            start_minute = current_minute - timedelta(minutes=29)
+            self._series = {
+                minute: bucket
+                for minute, bucket in self._series.items()
+                if minute >= start_minute
+            }
+            series = []
+            for offset in range(30):
+                minute = start_minute + timedelta(minutes=offset)
+                bucket = self._series.get(minute)
+                series.append(
+                    {
+                        "minute": minute.isoformat(),
+                        "requests": bucket["requests"] if bucket else 0,
+                        "spend_usd": bucket["spend_usd"] if bucket else 0.0,
+                        "simulated_usd": bucket["simulated_usd"] if bucket else 0.0,
+                    }
+                )
+            today = now.date()
+            spend = self._spend_by_day.get(
+                today, {"real_usd": 0.0, "simulated_usd": 0.0}
+            )
+            self._spend_by_day = {
+                day: totals
+                for day, totals in self._spend_by_day.items()
+                if (today - day).days <= 1
+            }
+            canary_accounts = {
+                record.account_id
+                for record in self._key_records.values()
+                if record.canary
+            }
+            ranked = [
+                (account_id, account)
+                for account_id, account in self._state.accounts.items()
+                if account_id not in canary_accounts
+            ]
+            ranked.sort(key=lambda item: (-item[1].max_score, item[0]))
+            top_accounts = []
+            for account_id, account in ranked[:10]:
+                seen = account.signals_seen
+                signals = [name for name in SIGNAL_ORDER if name in seen]
+                signals.extend(sorted(seen - set(SIGNAL_ORDER)))
+                top_accounts.append(
+                    {
+                        "account_id": account_id,
+                        "max_score": account.max_score,
+                        "decision": account.last_decision,
+                        "signals": signals,
+                    }
+                )
+            groups_by_id = {
+                group["id"]: group
+                for group in self._groups.values()
+                if group["size"] >= 2
+            }
+            groups = [
+                {
+                    "group_id": group["id"],
+                    "verdict": group["verdict"],
+                    "size": group["size"],
+                    "shared": list(group["shared"]),
+                }
+                for group in sorted(
+                    groups_by_id.values(), key=lambda g: (-g["size"], g["id"])
+                )
+            ]
+            return {
+                "mode": self.config.mode,
+                "series": series,
+                "spend_today": {
+                    "real_usd": spend["real_usd"],
+                    "simulated_usd": spend["simulated_usd"],
+                    "cap_usd": self.config.daily_budget_usd,
+                },
+                "decisions": dict(self._decisions),
+                "saved": {
+                    "would_save_usd": dict(self._would_save),
+                    "avoided_usd": dict(self._avoided),
+                },
+                "top_accounts": top_accounts,
+                "groups": groups,
+            }
 
     def account_view(self, account_id):
         with self._lock:
