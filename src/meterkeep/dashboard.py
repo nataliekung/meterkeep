@@ -127,7 +127,7 @@ th { color: var(--muted); font-weight: 600; }
   <section class="card wide">
     <h2>Top risky accounts</h2>
     <table>
-      <thead><tr><th>Account</th><th>Max score</th><th>Last decision</th><th>Signals</th></tr></thead>
+      <thead><tr><th>Account</th><th>Max score</th><th>Last decision</th><th>Max decision</th><th>Signals</th></tr></thead>
       <tbody id="top-accounts"></tbody>
     </table>
   </section>
@@ -278,6 +278,7 @@ th { color: var(--muted); font-weight: 600; }
       row.appendChild(make("td", entry.account_id));
       row.appendChild(make("td", Number(entry.max_score || 0).toFixed(3)));
       row.appendChild(make("td", entry.decision));
+      row.appendChild(make("td", entry.max_decision));
       row.appendChild(make("td", (entry.signals || []).join(", ")));
       body.appendChild(row);
     });

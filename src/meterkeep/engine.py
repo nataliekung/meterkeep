@@ -602,6 +602,7 @@ class Engine:
                         "account_id": account_id,
                         "max_score": account.max_score,
                         "decision": account.last_decision,
+                        "max_decision": account.max_decision,
                         "signals": signals,
                     }
                 )
