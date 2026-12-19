@@ -2,6 +2,7 @@ import threading
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+from meterkeep import linking, relay
 from meterkeep.clock import parse_time
 from meterkeep.identity import Identity
 from meterkeep.keys import KeyRecord
@@ -74,6 +75,8 @@ class Engine:
         self._lock = threading.RLock()
         self._state = State()
         self._key_records: dict[str, KeyRecord] = {}
+        self._groups: dict[str, dict] = {}
+        self._links_dirty = True
         self._rebuild()
 
     def _base_quota(self, plan):
@@ -85,6 +88,8 @@ class Engine:
 
     def _refresh_keys(self):
         for record in self.keys.all_keys():
+            if record.key_id not in self._key_records:
+                self._links_dirty = True
             self._key_records[record.key_id] = record
             if record.account_id not in self._state.accounts:
                 self._state.accounts[record.account_id] = AccountState(
@@ -101,6 +106,23 @@ class Engine:
                 )
         for event in self.store.read("events"):
             self._apply_event(event, persist=False)
+        self.recompute_links()
+
+    def recompute_links(self):
+        with self._lock:
+            self._refresh_keys()
+            signups = self.keys.signups()
+            heavy = {
+                account_id
+                for account_id, account in self._state.accounts.items()
+                if account.heavy_day and account.plan == "free"
+            }
+            self._groups = linking.build_groups(signups, heavy)
+            self._links_dirty = False
+
+    def _ensure_links(self):
+        if self._links_dirty:
+            self.recompute_links()
 
     def _ensure_key(self, key_id, record=None):
         key_state = self._state.keys.get(key_id)
@@ -130,10 +152,39 @@ class Engine:
             self._state.accounts[account_id] = account
         return account
 
+    def _is_relay_account(self, account_id, network, ua_family_value, ts):
+        """The request's pair counts as current traffic; a pair is checked with
+        the request included, and the account fires the relay signal when any
+        relay pair served it in the last 24 hours."""
+        signups = None
+
+        def plan_of(other_id):
+            account = self._state.accounts.get(other_id)
+            if account is not None:
+                return account.plan
+            nonlocal signups
+            if signups is None:
+                signups = self.keys.signups()
+            row = signups.get(other_id)
+            return row.get("plan", "free") if row else "free"
+
+        current_pair = (
+            (network, ua_family_value) if network and ua_family_value else None
+        )
+        relay_accounts = set()
+        for pair, entries in self._state.relay_pairs.items():
+            recent = relay.prune(entries, ts)
+            if pair == current_pair:
+                recent.append((ts, account_id))
+            if relay.is_relay(recent, pair[1], plan_of):
+                relay_accounts.update(other for _ts, other in recent)
+        return account_id in relay_accounts
+
     def assess(self, req):
         with self._lock:
             key_state = self._ensure_key(req.key.key_id, req.key)
             account = self._ensure_account(req.key.account_id, key_state)
+            self._ensure_links()
             ts = _as_utc(req.ts)
             self._state.prune_account(account, ts)
             self._state.prune_key(key_state, ts)
@@ -153,6 +204,16 @@ class Engine:
                 decision = "block"
             else:
                 fired = []
+                group = self._groups.get(req.key.account_id)
+                if group is not None and group["verdict"] == "farm":
+                    fired.append("farm_group")
+                if self._is_relay_account(
+                    req.key.account_id,
+                    req.identity.network,
+                    req.identity.ua_family,
+                    ts,
+                ):
+                    fired.append("relay")
                 if off_home:
                     if self._state.has_probe_cluster(key_state, ts):
                         fired.append("key_probed")
@@ -229,6 +290,23 @@ class Engine:
             account.countries_by_hour.setdefault(hour, set()).add(country)
         cost = float(event.get("cost_usd") or 0.0)
         account.cost_by_hour[hour] = account.cost_by_hour.get(hour, 0.0) + cost
+        account.requests += 1
+        served = event.get("served") or ""
+        account.served_counts[served] = account.served_counts.get(served, 0) + 1
+        account.cost_total += cost
+        account.avoided_total += float(event.get("avoided_usd") or 0.0)
+
+        newly_heavy = False
+        if account.plan == "free" and not account.heavy_day:
+            quota = self.config.free_quota
+            if quota and account.tokens_by_day.get(day, 0) >= 0.5 * quota:
+                account.heavy_day = True
+                newly_heavy = True
+        if network and event.get("ua_family"):
+            pair = (network, event["ua_family"])
+            entries = relay.prune(self._state.relay_pairs.get(pair, []), ts)
+            entries.append((ts, event["account_id"]))
+            self._state.relay_pairs[pair] = entries
 
         if account.plan in ("free", "trial") and not account.quota_speed:
             created = account.created_at
@@ -263,6 +341,87 @@ class Engine:
                 or until > key_state.quarantined_until
             ):
                 key_state.quarantined_until = until
+        if event.get("off_home"):
+            if key_state.first_offhome is None:
+                key_state.first_offhome = {
+                    "ts": event["ts"],
+                    "decision": decision,
+                    "signals": list(signals),
+                }
+            if served in ("upstream", "mock"):
+                key_state.offhome_served += 1
+
+        if newly_heavy and persist:
+            self.recompute_links()
 
         if persist:
             self.store.append("events", event)
+
+    def account_view(self, account_id):
+        with self._lock:
+            self._refresh_keys()
+            self._ensure_links()
+            account = self._state.accounts.get(account_id)
+            signup = self.keys.signups().get(account_id)
+            key_records = [
+                record
+                for record in self._key_records.values()
+                if record.account_id == account_id
+            ]
+            if account is None and signup is None and not key_records:
+                return None
+            if account is not None:
+                plan = account.plan
+            elif signup is not None:
+                plan = signup.get("plan", "free")
+            else:
+                plan = key_records[0].plan
+            group = self._groups.get(account_id)
+            keys = []
+            for record in key_records:
+                key_state = self._state.keys.get(record.key_id)
+                quarantined = key_state.quarantined_until if key_state else None
+                first_offhome = key_state.first_offhome if key_state else None
+                keys.append(
+                    {
+                        "key_id": record.key_id,
+                        "quarantined_until": (
+                            quarantined.isoformat() if quarantined else None
+                        ),
+                        "first_offhome": (
+                            {
+                                "ts": first_offhome["ts"],
+                                "decision": first_offhome["decision"],
+                                "signals": list(first_offhome["signals"]),
+                            }
+                            if first_offhome
+                            else None
+                        ),
+                        "offhome_served": (
+                            key_state.offhome_served if key_state else 0
+                        ),
+                    }
+                )
+            return {
+                "account_id": account_id,
+                "plan": plan,
+                "score": account.last_score if account else 0.0,
+                "decision": account.last_decision if account else "allow",
+                "signals": list(account.last_signals) if account else [],
+                "max_decision": account.max_decision if account else "allow",
+                "group": (
+                    {
+                        "id": group["id"],
+                        "verdict": group["verdict"],
+                        "size": group["size"],
+                        "shared": list(group["shared"]),
+                    }
+                    if group
+                    else None
+                ),
+                "requests": account.requests if account else 0,
+                "served": dict(account.served_counts) if account else {},
+                "cost_usd": account.cost_total if account else 0.0,
+                "avoided_usd": account.avoided_total if account else 0.0,
+                "keys": keys,
+            }

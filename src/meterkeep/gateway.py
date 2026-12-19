@@ -4,9 +4,9 @@ import json
 import sys
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
-from meterkeep import mock, pricing
+from meterkeep import admin, mock, pricing
 from meterkeep.budget import Budget
 from meterkeep.clock import request_time
 from meterkeep.engine import Engine, Request
@@ -145,6 +145,7 @@ class GatewayServer(ThreadingHTTPServer):
 
 class GatewayHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.0"
+    wbufsize = 65536
 
     def log_request(self, code="-", size="-"):
         sys.stderr.write(f"{self.command} {self.path} {code}\n")
@@ -154,6 +155,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
 
     def _route(self):
         path = urlparse(self.path).path
+        if path.startswith("/admin"):
+            return self._admin(path)
         if self.command == "GET":
             if path == "/healthz":
                 return self._healthz()
@@ -169,6 +172,68 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 return self._error(405, "invalid_request_error", "Method not allowed.")
             return self._error(404, "invalid_request_error", "Not found.")
         return self._error(405, "invalid_request_error", "Method not allowed.")
+
+    def _admin(self, path):
+        config = self.server.config
+        if not admin.check_token(self.headers, config.admin_token):
+            return self._error(
+                401, "invalid_admin_token", "A valid admin token is required."
+            )
+        if path == "/admin/keys":
+            if self.command != "POST":
+                return self._error(405, "invalid_request_error", "Method not allowed.")
+            return self._admin_create_key()
+        if path == "/admin/mode":
+            if self.command == "GET":
+                return self._send(200, json.dumps(admin.mode_view(config)).encode())
+            if self.command == "POST":
+                return self._admin_set_mode()
+            return self._error(405, "invalid_request_error", "Method not allowed.")
+        if path.startswith("/admin/accounts/"):
+            if self.command != "GET":
+                return self._error(405, "invalid_request_error", "Method not allowed.")
+            account_id = unquote(path[len("/admin/accounts/") :])
+            view = self.server.engine.account_view(account_id)
+            if view is None:
+                return self._error(404, "not_found", "Account not found.")
+            return self._send(200, json.dumps(view).encode())
+        return self._error(404, "invalid_request_error", "Not found.")
+
+    def _admin_body(self):
+        raw_body = self._read_body()
+        if raw_body is None:
+            return None, None
+        try:
+            body = json.loads(raw_body)
+        except (ValueError, UnicodeDecodeError):
+            return None, self._error(
+                400, "invalid_request_error", "Request body must be valid JSON."
+            )
+        return body, None
+
+    def _admin_create_key(self):
+        body, error = self._admin_body()
+        if error is not None:
+            return error
+        config = self.server.config
+        peer_ip = self.client_address[0]
+        trusted = is_trusted(peer_ip, config.trusted_peer)
+        ts = request_time(self.headers, trusted, config.sim_clock)
+        result = admin.create_key(self.server.keys, self.server.engine, body, ts)
+        if isinstance(result, tuple):
+            status, message = result
+            return self._error(status, "invalid_request_error", message)
+        return self._send(200, json.dumps(result).encode())
+
+    def _admin_set_mode(self):
+        body, error = self._admin_body()
+        if error is not None:
+            return error
+        result = admin.set_mode(self.server.config, body)
+        if isinstance(result, tuple):
+            status, message = result
+            return self._error(status, "invalid_request_error", message)
+        return self._send(200, json.dumps(result).encode())
 
     do_GET = _route
     do_POST = _route

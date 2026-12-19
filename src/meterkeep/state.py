@@ -40,6 +40,11 @@ class AccountState:
     max_score: float = 0.0
     max_decision: str = "allow"
     signals_seen: set[str] = field(default_factory=set)
+    requests: int = 0
+    served_counts: dict[str, int] = field(default_factory=dict)
+    cost_total: float = 0.0
+    avoided_total: float = 0.0
+    heavy_day: bool = False
 
 
 @dataclass
@@ -48,12 +53,15 @@ class KeyState:
     home_networks: set[str] = field(default_factory=set)
     probes: dict[str, list[datetime]] = field(default_factory=dict)
     quarantined_until: datetime | None = None
+    first_offhome: dict | None = None
+    offhome_served: int = 0
 
 
 class State:
     def __init__(self):
         self.accounts: dict[str, AccountState] = {}
         self.keys: dict[str, KeyState] = {}
+        self.relay_pairs: dict[tuple[str, str], list[tuple[datetime, str]]] = {}
 
     def prune_account(self, account, ts):
         cutoff = ts - REQUEST_WINDOW
