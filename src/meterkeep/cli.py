@@ -3,7 +3,7 @@ import os
 import secrets
 import sys
 
-from meterkeep import replay
+from meterkeep import evaluate, replay, synth
 from meterkeep.config import Config
 from meterkeep.gateway import make_server, start_demo_loop
 from meterkeep.keys import PLANS, KeyStore
@@ -95,6 +95,25 @@ def _cmd_replay(args):
     return 0
 
 
+def _cmd_synth(args):
+    signups, usage, truth = synth.build(
+        days=args.days, accounts=args.accounts, seed=args.seed
+    )
+    synth.write(args.out, signups, usage, truth)
+    print(
+        f"wrote {len(signups)} signups, {len(usage)} usage rows and "
+        f"{len(truth['keys'])} keys to {args.out}"
+    )
+    return 0
+
+
+def _cmd_eval(args):
+    signups, usage, truth = evaluate.load_data(args.data)
+    metrics = evaluate.evaluate(signups, usage, truth)
+    print(evaluate.format_metrics(metrics))
+    return 0 if metrics.all_targets_met else 1
+
+
 def _build_parser():
     parser = argparse.ArgumentParser(prog="meterkeep")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -149,6 +168,21 @@ def _build_parser():
     replay_parser.add_argument("--sim-start")
     replay_parser.add_argument("--real-model")
     replay_parser.set_defaults(func=_cmd_replay)
+
+    synth_parser = subparsers.add_parser(
+        "synth", help="generate synthetic logs with ground truth"
+    )
+    synth_parser.add_argument("--days", type=int, default=30)
+    synth_parser.add_argument("--accounts", type=int, default=1400)
+    synth_parser.add_argument("--seed", type=int, default=7)
+    synth_parser.add_argument("--out", default="data/synth")
+    synth_parser.set_defaults(func=_cmd_synth)
+
+    eval_parser = subparsers.add_parser(
+        "eval", help="evaluate detector metrics on synthetic data"
+    )
+    eval_parser.add_argument("--data", default="data/synth")
+    eval_parser.set_defaults(func=_cmd_eval)
     return parser
 
 

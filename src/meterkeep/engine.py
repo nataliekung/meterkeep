@@ -1,11 +1,12 @@
+import tempfile
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
-from meterkeep import canary, keywatch, linking, relay
+from meterkeep import canary, keywatch, linking, pricing, relay
 from meterkeep.clock import parse_time
-from meterkeep.identity import Identity
-from meterkeep.keys import KeyRecord
+from meterkeep.identity import Identity, network_of, ua_family
+from meterkeep.keys import KeyRecord, KeyStore
 from meterkeep.score import CONFIRMED_SIGNALS, SIGNAL_ORDER, combine, decide
 from meterkeep.state import (
     HOME_WINDOW,
@@ -23,6 +24,7 @@ from meterkeep.state import (
     State,
     hour_of,
 )
+from meterkeep.store import Store
 
 
 @dataclass
@@ -209,14 +211,21 @@ class Engine:
         current_pair = (
             (network, ua_family_value) if network and ua_family_value else None
         )
-        relay_accounts = set()
-        for pair, entries in self._state.relay_pairs.items():
-            recent = relay.prune(entries, ts)
+        cutoff = ts - relay.RELAY_WINDOW
+        used = self._state.account_pairs.get(account_id, {})
+        for pair in list(used):
+            if used[pair] <= cutoff:
+                del used[pair]
+        pairs = set(used)
+        if current_pair is not None:
+            pairs.add(current_pair)
+        for pair in pairs:
+            recent = relay.prune(self._state.relay_pairs.get(pair, []), ts)
             if pair == current_pair:
                 recent.append((ts, account_id))
             if relay.is_relay(recent, pair[1], plan_of):
-                relay_accounts.update(other for _ts, other in recent)
-        return account_id in relay_accounts
+                return True
+        return False
 
     def assess(self, req):
         with self._lock:
@@ -397,6 +406,7 @@ class Engine:
             entries = relay.prune(self._state.relay_pairs.get(pair, []), ts)
             entries.append((ts, event["account_id"]))
             self._state.relay_pairs[pair] = entries
+            self._state.account_pairs.setdefault(event["account_id"], {})[pair] = ts
 
         if account.plan in ("free", "trial") and not account.quota_speed:
             created = account.created_at
@@ -701,3 +711,167 @@ class Engine:
                 "decoys": account.decoys if account else 0,
                 "keys": keys,
             }
+
+
+@dataclass
+class Findings:
+    flagged_accounts: dict[str, datetime] = field(default_factory=dict)
+    alerted_keys: dict[str, datetime] = field(default_factory=dict)
+
+
+VERDICT_SIGNALS = ("farm_group", "trial_cycling_group", "relay")
+
+
+def _is_tooling_account(account):
+    if account is None or account.plan != "free":
+        return False
+    return account.quota_speed or (
+        account.requests > 0 and account.library_requests * 2 > account.requests
+    )
+
+
+def _offline_event(row, record, identity, prompt_hash, assessment, ts, config):
+    prompt_tokens = int(row.get("prompt_tokens") or 0)
+    completion_tokens = int(row.get("completion_tokens") or 0)
+    model = row.get("model") or ""
+    raw_cost = row.get("cost_usd")
+    cost = (
+        float(raw_cost)
+        if raw_cost is not None
+        else pricing.cost(model, prompt_tokens, completion_tokens)
+    )
+    status = row.get("status")
+    if status is None:
+        status = 200
+    return {
+        "ts": ts.isoformat(),
+        "wall_ts": ts.isoformat(),
+        "key_id": record.key_id,
+        "account_id": record.account_id,
+        "model": model,
+        "max_tokens": row.get("max_tokens"),
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "usage_estimated": False,
+        "cost_usd": cost,
+        "simulated": pricing.is_mock(model),
+        "status": status,
+        "upstream_status": status,
+        "served": "upstream",
+        "error_type": None,
+        "client_disconnected": False,
+        "network": identity.network,
+        "country": identity.country,
+        "ua_family": identity.ua_family,
+        "header_order": identity.header_order,
+        "prompt_hash": prompt_hash,
+        "off_home": assessment.off_home,
+        "probe": False,
+        "mode": config.mode,
+        "decision": assessment.decision,
+        "signals": list(assessment.signals),
+        "score": assessment.score,
+        "would_save_usd": 0,
+        "avoided_usd": 0,
+    }
+
+
+def run_offline(signups, usage, config):
+    """Replay signup and usage logs through the engine without applying decisions."""
+    with tempfile.TemporaryDirectory() as tmp:
+        store = Store(tmp)
+        keys = KeyStore(store)
+        signup_times = {}
+        for row in signups:
+            keys.import_signup(row)
+            signup_times[row["account_id"]] = parse_time(row["created_at"])
+        key_owners = {}
+        for row in usage:
+            key_id = row["key_id"]
+            account_id = row["account_id"]
+            owner = key_owners.setdefault(key_id, account_id)
+            if owner != account_id:
+                raise ValueError(
+                    f"key {key_id} belongs to both {owner} and {account_id}"
+                )
+        for key_id, account_id in key_owners.items():
+            created = signup_times.get(account_id)
+            if created is None:
+                raise ValueError(f"usage for unknown account {account_id}")
+            keys.import_key(key_id, account_id, created)
+        engine = Engine(store, keys, config)
+        records = {record.key_id: record for record in keys.all_keys()}
+        findings = Findings()
+        first_event = {}
+
+        ordered = sorted(usage, key=lambda row: parse_time(row["ts"]))
+        for row in ordered:
+            ts = parse_time(row["ts"])
+            record = records[row["key_id"]]
+            ip = row.get("ip") or "unknown"
+            country = row.get("country") or "??"
+            country = (
+                country.upper() if len(country) == 2 and country.isalpha() else "??"
+            )
+            user_agent = row.get("user_agent") or ""
+            identity = Identity(
+                ip=ip,
+                network=network_of(ip),
+                country=country,
+                user_agent=user_agent,
+                ua_family=ua_family(user_agent),
+                header_order="",
+            )
+            prompt_hash = row.get("prompt_hash") or ""
+            req = Request(
+                ts=ts,
+                key=record,
+                model=row.get("model") or "",
+                max_tokens=row.get("max_tokens"),
+                prompt_tokens_est=int(row.get("prompt_tokens") or 0),
+                identity=identity,
+                prompt_hash=prompt_hash,
+            )
+            assessment = engine.assess(req)
+            account_id = record.account_id
+            first_event.setdefault(account_id, ts)
+            if assessment.decision in ("challenge", "block") or any(
+                name in VERDICT_SIGNALS for name in assessment.signals
+            ):
+                findings.flagged_accounts.setdefault(account_id, ts)
+            event = _offline_event(
+                row, record, identity, prompt_hash, assessment, ts, config
+            )
+            account = engine._state.accounts.get(account_id)
+            was_heavy = account.heavy_day if account else False
+            was_tooling = _is_tooling_account(account)
+            engine.record(event)
+            account = engine._state.accounts.get(account_id)
+            now_tooling = _is_tooling_account(account)
+            newly_heavy = account is not None and account.heavy_day and not was_heavy
+            if not newly_heavy and now_tooling == was_tooling:
+                engine._links_dirty = False
+            group = engine._groups.get(account_id)
+            if group is not None and group["verdict"] in ("farm", "trial_cycling"):
+                findings.flagged_accounts.setdefault(account_id, ts)
+            key_state = engine._state.keys.get(record.key_id)
+            if key_state is not None and (
+                key_state.quarantined_until is not None
+                or key_state.keywatch_alert_at is not None
+            ):
+                findings.alerted_keys.setdefault(record.key_id, ts)
+            if event.get("probe") and event.get("network"):
+                entries = engine._state.network_probes.get(event["network"], [])
+                swept = {owner for _when, owner in entries}
+                if len(swept) >= keywatch.SWEEP_MIN_KEYS:
+                    for key_id in swept:
+                        findings.alerted_keys.setdefault(key_id, ts)
+
+        engine.recompute_links()
+        for account_id, group in engine._groups.items():
+            if group["verdict"] in ("farm", "trial_cycling"):
+                findings.flagged_accounts.setdefault(
+                    account_id,
+                    first_event.get(account_id, datetime.min.replace(tzinfo=UTC)),
+                )
+        return findings

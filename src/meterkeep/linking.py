@@ -1,5 +1,6 @@
 """Account linking by strong and weak identifiers, and group verdicts."""
 
+import bisect
 import itertools
 from collections import defaultdict
 from dataclasses import dataclass
@@ -96,13 +97,16 @@ def _burst_pair(first_ts, second_ts, signup_times):
         return False
     low = min(first_ts, second_ts)
     high = max(first_ts, second_ts)
-    starts = [low]
-    starts.extend(ts for ts in signup_times if low - SIGNUP_BURST_WINDOW <= ts <= low)
+    left = bisect.bisect_left(signup_times, low - SIGNUP_BURST_WINDOW)
+    right = bisect.bisect_right(signup_times, low)
+    starts = {low}
+    starts.update(signup_times[left:right])
     for start in starts:
         if start > low or start + SIGNUP_BURST_WINDOW < high:
             continue
-        count = sum(
-            1 for ts in signup_times if start <= ts <= start + SIGNUP_BURST_WINDOW
+        end = start + SIGNUP_BURST_WINDOW
+        count = bisect.bisect_right(signup_times, end) - bisect.bisect_left(
+            signup_times, start
         )
         if SIGNUP_BURST_MIN <= count <= INFRA_LIMIT:
             return True

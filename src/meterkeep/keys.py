@@ -218,6 +218,72 @@ class KeyStore:
             self._sizes = {name: self._file_size(name) for name in self._sizes}
             return raw_key
 
+    def import_signup(self, row):
+        with self._lock:
+            self._refresh()
+            account_id = row["account_id"]
+            if account_id in self._signups:
+                return
+            created = _as_utc(parse_time(row["created_at"]))
+            email = row.get("email")
+            normalized = normalize_email(email) if email is not None else None
+            email_hash = _hash(normalized) if normalized is not None else None
+            email_domain = (
+                normalized.rsplit("@", 1)[1]
+                if normalized is not None and "@" in normalized
+                else None
+            )
+            device_id = row.get("device_id")
+            payment = row.get("payment_fingerprint")
+            ip = row.get("ip")
+            user_agent = row.get("user_agent")
+            signup = {
+                "account_id": account_id,
+                "created_at": created.isoformat(),
+                "plan": row.get("plan") or "free",
+                "email_hash": email_hash,
+                "email_domain": email_domain,
+                "device_id_hash": _hash(device_id) if device_id is not None else None,
+                "payment_hash": _hash(payment) if payment is not None else None,
+                "ip": ip,
+                "network": network_of(ip) if ip is not None else None,
+                "user_agent": user_agent,
+                "ua_family": (
+                    ua_family(user_agent) if user_agent is not None else None
+                ),
+            }
+            self._store.append("signups", signup)
+            self._signups[account_id] = signup
+            self._sizes = {name: self._file_size(name) for name in self._sizes}
+
+    def import_key(self, key_id, account_id, created_at):
+        with self._lock:
+            self._refresh()
+            if key_id in self._by_id:
+                return
+            when = _as_utc(created_at)
+            key_hash = _hash(f"imported:{key_id}")
+            key_row = {
+                "key_id": key_id,
+                "key_hash": key_hash,
+                "account_id": account_id,
+                "created_at": when.isoformat(),
+            }
+            self._store.append("keys", key_row)
+            signup = self._signups.get(account_id)
+            record = KeyRecord(
+                key_id=key_id,
+                account_id=account_id,
+                plan=signup["plan"] if signup else "free",
+                key_created_at=when,
+                account_created_at=(
+                    parse_time(signup["created_at"]) if signup else when
+                ),
+            )
+            self._by_hash[key_hash] = record
+            self._by_id[key_id] = record
+            self._sizes = {name: self._file_size(name) for name in self._sizes}
+
     def lookup(self, raw_key):
         if not isinstance(raw_key, str):
             return None

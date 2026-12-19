@@ -75,6 +75,7 @@ class State:
         self.accounts: dict[str, AccountState] = {}
         self.keys: dict[str, KeyState] = {}
         self.relay_pairs: dict[tuple[str, str], list[tuple[datetime, str]]] = {}
+        self.account_pairs: dict[str, dict[tuple[str, str], datetime]] = {}
         self.network_probes: dict[str, list[tuple[datetime, str]]] = {}
 
     def prune_account(self, account, ts):
