@@ -76,15 +76,16 @@ class KeyStore:
         account_id = row["account_id"]
         signup = self._signups.get(account_id)
         key_created_at = parse_time(row["created_at"])
+        canary = bool(row.get("canary", False))
         return KeyRecord(
             key_id=row["key_id"],
             account_id=account_id,
-            plan=signup["plan"] if signup else "free",
+            plan="paid" if canary else (signup["plan"] if signup else "free"),
             key_created_at=key_created_at,
             account_created_at=(
                 parse_time(signup["created_at"]) if signup else key_created_at
             ),
-            canary=bool(row.get("canary", False)),
+            canary=canary,
             label=row.get("label", ""),
         )
 
@@ -177,6 +178,40 @@ class KeyStore:
                 plan=plan,
                 key_created_at=when,
                 account_created_at=parse_time(signup["created_at"]),
+            )
+            self._by_hash[key_hash] = record
+            self._by_id[key_id] = record
+            self._sizes = {name: self._file_size(name) for name in self._sizes}
+            return raw_key
+
+    def create_canary(self, label="", *, created_at=None):
+        with self._lock:
+            self._refresh()
+            when = _as_utc(created_at)
+            while True:
+                raw_key = "mk_" + secrets.token_urlsafe(24)
+                key_hash = _hash(raw_key)
+                key_id = key_hash[:8]
+                if key_id not in self._by_id:
+                    break
+            account_id = f"canary-{key_id}"
+            key_row = {
+                "key_id": key_id,
+                "key_hash": key_hash,
+                "account_id": account_id,
+                "created_at": when.isoformat(),
+                "canary": True,
+                "label": label,
+            }
+            self._store.append("keys", key_row)
+            record = KeyRecord(
+                key_id=key_id,
+                account_id=account_id,
+                plan="paid",
+                key_created_at=when,
+                account_created_at=when,
+                canary=True,
+                label=label,
             )
             self._by_hash[key_hash] = record
             self._by_id[key_id] = record

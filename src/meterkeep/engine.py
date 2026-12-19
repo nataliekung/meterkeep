@@ -2,7 +2,7 @@ import threading
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from meterkeep import linking, relay
+from meterkeep import canary, linking, relay
 from meterkeep.clock import parse_time
 from meterkeep.identity import Identity
 from meterkeep.keys import KeyRecord
@@ -87,6 +87,7 @@ class Engine:
         self._decoys = 0
         self._decoy_avoided = 0.0
         self._decoy_accounts: dict[str, datetime] = {}
+        self._canary = canary.CanaryManager(self.store)
         self._rebuild()
 
     def _base_quota(self, plan):
@@ -225,6 +226,13 @@ class Engine:
                 ):
                     fired.append("relay")
                 if off_home:
+                    if not req.key.canary and self._canary.match_key_ids(
+                        network,
+                        req.identity.ua_family,
+                        req.identity.header_order,
+                        ts,
+                    ):
+                        fired.append("canary_match")
                     if self._state.has_probe_cluster(key_state, ts):
                         fired.append("key_probed")
                     hour = hour_of(ts)
@@ -276,9 +284,26 @@ class Engine:
         with self._lock:
             self._apply_event(event, persist=True)
 
+    def canary_trip(self, record, ts, identity, model="", prompt_hash=""):
+        with self._lock:
+            return self._canary.record_trip(
+                record, _as_utc(ts), identity, model, prompt_hash
+            )
+
+    def canaries(self):
+        with self._lock:
+            self._refresh_keys()
+            records = [record for record in self._key_records.values() if record.canary]
+            return self._canary.canaries_view(records)
+
     def _apply_event(self, event, persist):
         ts = parse_time(event["ts"])
         key_state = self._ensure_key(event["key_id"])
+        record = self._key_records.get(event["key_id"])
+        if record is None:
+            self._refresh_keys()
+            record = self._key_records.get(event["key_id"])
+        is_canary = bool(record and record.canary)
         account = self._ensure_account(event["account_id"], key_state)
         self._state.prune_account(account, ts)
         self._state.prune_key(key_state, ts)
@@ -318,7 +343,7 @@ class Engine:
             if quota and account.tokens_by_day.get(day, 0) >= 0.5 * quota:
                 account.heavy_day = True
                 newly_heavy = True
-        if network and event.get("ua_family"):
+        if not is_canary and network and event.get("ua_family"):
             pair = (network, event["ua_family"])
             entries = relay.prune(self._state.relay_pairs.get(pair, []), ts)
             entries.append((ts, event["account_id"]))
@@ -338,6 +363,14 @@ class Engine:
         score = float(event.get("score") or 0.0)
         decision = event.get("decision") or "allow"
         signals = list(event.get("signals") or [])
+        if not is_canary and "canary_match" in signals and network:
+            matched = self._canary.match_key_ids(
+                network,
+                event.get("ua_family") or "",
+                event.get("header_order") or "",
+                ts,
+            )
+            self._canary.record_real_hit(matched, event["key_id"])
         account.last_score = score
         account.last_decision = decision
         account.last_signals = signals
@@ -508,6 +541,9 @@ class Engine:
                     "avoided_usd": self._decoy_avoided,
                     "accounts": len(self._decoy_accounts),
                 },
+                "canaries": self._canary.canaries_view(
+                    [record for record in self._key_records.values() if record.canary]
+                ),
             }
 
     def account_view(self, account_id):

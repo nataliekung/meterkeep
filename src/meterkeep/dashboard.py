@@ -126,6 +126,13 @@ th { color: var(--muted); font-weight: 600; }
     </table>
   </section>
   <section class="card wide">
+    <h2>Canary tripwires</h2>
+    <table>
+      <thead><tr><th>Key</th><th>Label</th><th>Trips</th><th>Last network</th><th>Country</th><th>Client</th><th>Armed until</th><th>Real keys hit</th></tr></thead>
+      <tbody id="canaries"></tbody>
+    </table>
+  </section>
+  <section class="card wide">
     <h2>Linked groups</h2>
     <table>
       <thead><tr><th>Group</th><th>Verdict</th><th>Size</th><th>Shared identifiers</th></tr></thead>
@@ -259,6 +266,23 @@ th { color: var(--muted); font-weight: 600; }
     });
   }
 
+  function renderCanaries(canaries) {
+    var body = byId("canaries");
+    clear(body);
+    canaries.forEach(function (entry) {
+      var row = make("tr");
+      row.appendChild(make("td", entry.key_id));
+      row.appendChild(make("td", entry.label || "-"));
+      row.appendChild(make("td", entry.trips || 0));
+      row.appendChild(make("td", entry.network || "-"));
+      row.appendChild(make("td", entry.country || "-"));
+      row.appendChild(make("td", entry.ua_family || "-"));
+      row.appendChild(make("td", entry.armed_until || "-"));
+      row.appendChild(make("td", entry.real_keys_hit || 0));
+      body.appendChild(row);
+    });
+  }
+
   function renderGroups(groups) {
     var body = byId("groups");
     clear(body);
@@ -285,6 +309,7 @@ th { color: var(--muted); font-weight: 600; }
     renderSaved(data.mode, data.saved || {});
     renderContainment(data.containment || {});
     renderTopAccounts(data.top_accounts || []);
+    renderCanaries(data.canaries || []);
     renderGroups(data.groups || []);
   }
 

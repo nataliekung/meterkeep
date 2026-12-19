@@ -1,4 +1,6 @@
 from meterkeep.cli import main
+from meterkeep.keys import KeyStore
+from meterkeep.store import Store
 
 
 def test_keys_create_and_list(tmp_path, monkeypatch, capsys):
@@ -45,3 +47,31 @@ def test_keys_create_and_list(tmp_path, monkeypatch, capsys):
     assert raw not in row
     key_id = row.split()[0]
     assert len(key_id) == 8
+    assert row.split()[-1] == "false"
+
+
+def test_keys_create_canary_and_list(tmp_path, monkeypatch, capsys):
+    data_dir = tmp_path / "data"
+    monkeypatch.setenv("DATA_DIR", str(data_dir))
+    code = main(["keys", "create", "--canary", "--label", "github:org/repo/.env"])
+    assert code == 0
+    captured = capsys.readouterr()
+    raw = captured.out.strip()
+    assert raw.startswith("mk_")
+    assert captured.err.strip()
+
+    keys = KeyStore(Store(data_dir))
+    record = keys.lookup(raw)
+    assert record.canary is True
+    assert record.label == "github:org/repo/.env"
+    assert record.account_id == f"canary-{record.key_id}"
+    assert record.plan == "paid"
+    assert Store(data_dir).read("signups") == []
+
+    assert main(["keys", "list"]) == 0
+    row = capsys.readouterr().out.strip()
+    assert record.key_id in row
+    assert "true" in row.split()
+
+    assert main(["keys", "create", "--canary", "--account", "a1"]) == 1
+    assert main(["keys", "create", "--account", "a1"]) == 1

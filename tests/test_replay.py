@@ -56,6 +56,24 @@ def test_slow_drip_farm_is_a_documented_blind_spot(replay_run):
         assert view["max_decision"] == "allow"
 
 
+def test_scraped_key_contained_on_first_request(replay_run):
+    population = replay_run.result.population("scraped_key")
+    assert population.expected == "contained_first_request"
+    assert population.ok, population.mismatches
+    assert population.offhome_served == 0
+    account_id = population.accounts[0]
+    view = replay_run.result.views[account_id]
+    first = view["keys"][0]["first_offhome"]
+    assert first["decision"] == "block"
+    assert "canary_match" in first["signals"]
+
+
+def test_leaked_key_offhome_served_is_nonzero(replay_run):
+    population = replay_run.result.population("leaked_key")
+    assert population.offhome_served is not None
+    assert population.offhome_served > 0
+
+
 def test_build_is_deterministic():
     first = scenario.build(7, "run-a", SIM_START)
     second = scenario.build(7, "run-a", SIM_START)

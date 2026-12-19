@@ -23,6 +23,17 @@ def create_key(keys, engine, body, ts):
     payload or a (status, message) error tuple."""
     if not isinstance(body, dict):
         return 400, "Request body must be a JSON object."
+    if body.get("canary") is True:
+        label = body.get("label", "")
+        if not isinstance(label, str):
+            return 400, "Field 'label' must be a string."
+        raw_key = keys.create_canary(label, created_at=ts)
+        record = keys.lookup(raw_key)
+        return {
+            "key": raw_key,
+            "key_id": record.key_id,
+            "created_at": record.key_created_at.isoformat(),
+        }
     account = body.get("account")
     plan = body.get("plan")
     if not isinstance(account, str) or not account:

@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlparse
 
-from meterkeep import admin, dashboard, decoy, mock, pricing
+from meterkeep import admin, canary, dashboard, decoy, mock, pricing
 from meterkeep.budget import Budget
 from meterkeep.clock import request_time
 from meterkeep.engine import Engine, Request
@@ -195,6 +195,10 @@ class GatewayHandler(BaseHTTPRequestHandler):
             if self.command == "POST":
                 return self._admin_set_mode()
             return self._error(405, "invalid_request_error", "Method not allowed.")
+        if path == "/admin/canaries":
+            if self.command != "GET":
+                return self._error(405, "invalid_request_error", "Method not allowed.")
+            return self._send(200, json.dumps(self.server.engine.canaries()).encode())
         if path.startswith("/admin/accounts/"):
             if self.command != "GET":
                 return self._error(405, "invalid_request_error", "Method not allowed.")
@@ -296,9 +300,38 @@ class GatewayHandler(BaseHTTPRequestHandler):
             return None
         return self.server.keys.lookup(auth[len("Bearer ") :].strip())
 
+    def _request_context(self):
+        config = self.server.config
+        peer_ip = self.client_address[0]
+        trusted = is_trusted(peer_ip, config.trusted_peer)
+        identity = identify(self.headers, peer_ip, trusted, config.client_ip_header)
+        ts = request_time(self.headers, trusted, config.sim_clock)
+        return identity, ts
+
+    def _trip_canary(self, record, ts, identity, model="", prompt_hash=""):
+        first = self.server.engine.canary_trip(record, ts, identity, model, prompt_hash)
+        config = self.server.config
+        if first and config.alert_webhook:
+            canary.alert(
+                config.alert_webhook,
+                {
+                    "type": "canary_tripped",
+                    "label": record.label,
+                    "key_id": record.key_id,
+                    "network": identity.network,
+                    "country": identity.country,
+                    "ua_family": identity.ua_family,
+                    "ts": ts.isoformat(),
+                },
+            )
+
     def _models(self):
-        if self._authenticate() is None:
+        record = self._authenticate()
+        if record is None:
             return self._error(401, "invalid_api_key", "Invalid API key.")
+        if record.canary:
+            identity, ts = self._request_context()
+            self._trip_canary(record, ts, identity)
         data = [
             {"id": name, "object": "model", "owned_by": "meterkeep"}
             for name in pricing.models()
@@ -323,43 +356,10 @@ class GatewayHandler(BaseHTTPRequestHandler):
             return None
         return self.rfile.read(length)
 
-    def _completion(self, path):
-        raw_body = self._read_body()
-        if raw_body is None:
-            return
-        record = self._authenticate()
-        if record is None:
-            return self._error(401, "invalid_api_key", "Invalid API key.")
-        try:
-            body = json.loads(raw_body)
-        except (ValueError, UnicodeDecodeError):
-            return self._error(
-                400, "invalid_request_error", "Request body must be valid JSON."
-            )
-        if not isinstance(body, dict):
-            return self._error(
-                400, "invalid_request_error", "Request body must be a JSON object."
-            )
-
-        server = self.server
-        config = server.config
-        peer_ip = self.client_address[0]
-        trusted = is_trusted(peer_ip, config.trusted_peer)
-        identity = identify(self.headers, peer_ip, trusted, config.client_ip_header)
-        ts = request_time(self.headers, trusted, config.sim_clock)
-        wall_ts = datetime.now(UTC)
-
-        model = body.get("model") if isinstance(body.get("model"), str) else ""
-        raw_max = body.get("max_tokens")
-        max_tokens = (
-            raw_max
-            if isinstance(raw_max, int) and not isinstance(raw_max, bool)
-            else None
-        )
-        prompt_text = _prompt_text(path, body)
-        prompt_hash = _prompt_hash(path, body)
-        prompt_tokens_est = pricing.estimate_tokens(prompt_text)
-        event = {
+    def _base_event(
+        self, record, ts, wall_ts, identity, model, max_tokens, prompt_hash
+    ):
+        return {
             "ts": ts.isoformat(),
             "wall_ts": wall_ts.isoformat(),
             "key_id": record.key_id,
@@ -383,13 +383,88 @@ class GatewayHandler(BaseHTTPRequestHandler):
             "prompt_hash": prompt_hash,
             "off_home": False,
             "probe": False,
-            "mode": config.mode,
+            "mode": self.server.config.mode,
             "decision": "allow",
             "signals": [],
             "score": 0,
             "would_save_usd": 0,
             "avoided_usd": 0,
         }
+
+    def _canary_completion(self, path, body, record, identity, ts, wall_ts):
+        config = self.server.config
+        model = body.get("model") if isinstance(body.get("model"), str) else ""
+        raw_max = body.get("max_tokens")
+        max_tokens = (
+            raw_max
+            if isinstance(raw_max, int) and not isinstance(raw_max, bool)
+            else None
+        )
+        prompt_text = _prompt_text(path, body)
+        prompt_hash = _prompt_hash(path, body)
+        prompt_tokens_est = pricing.estimate_tokens(prompt_text)
+        self._trip_canary(record, ts, identity, model, prompt_hash)
+        event = self._base_event(
+            record, ts, wall_ts, identity, model, max_tokens, prompt_hash
+        )
+        event.update(
+            decision="block",
+            signals=["canary_key"],
+            score=1.0,
+            avoided_usd=pricing.worst_case(
+                model, prompt_tokens_est, max_tokens, default_max=512
+            ),
+            simulated=pricing.is_mock(model),
+        )
+        try:
+            self._serve_decoy(path, body, model, prompt_text, ts, event)
+        finally:
+            if config.mode == "shadow":
+                event["would_save_usd"] = event["cost_usd"]
+            self.server.engine.record(event)
+
+    def _completion(self, path):
+        raw_body = self._read_body()
+        if raw_body is None:
+            return
+        record = self._authenticate()
+        if record is None:
+            return self._error(401, "invalid_api_key", "Invalid API key.")
+        identity, ts = self._request_context()
+        wall_ts = datetime.now(UTC)
+        try:
+            body = json.loads(raw_body)
+        except (ValueError, UnicodeDecodeError):
+            if record.canary:
+                self._trip_canary(record, ts, identity)
+            return self._error(
+                400, "invalid_request_error", "Request body must be valid JSON."
+            )
+        if not isinstance(body, dict):
+            if record.canary:
+                self._trip_canary(record, ts, identity)
+            return self._error(
+                400, "invalid_request_error", "Request body must be a JSON object."
+            )
+        if record.canary:
+            return self._canary_completion(path, body, record, identity, ts, wall_ts)
+
+        server = self.server
+        config = server.config
+
+        model = body.get("model") if isinstance(body.get("model"), str) else ""
+        raw_max = body.get("max_tokens")
+        max_tokens = (
+            raw_max
+            if isinstance(raw_max, int) and not isinstance(raw_max, bool)
+            else None
+        )
+        prompt_text = _prompt_text(path, body)
+        prompt_hash = _prompt_hash(path, body)
+        prompt_tokens_est = pricing.estimate_tokens(prompt_text)
+        event = self._base_event(
+            record, ts, wall_ts, identity, model, max_tokens, prompt_hash
+        )
         request = Request(
             ts=ts,
             key=record,

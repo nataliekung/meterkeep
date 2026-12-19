@@ -22,6 +22,7 @@ class Config:
     public_dashboard: bool = False
     containment: str = "silent"
     decoy_model: str | None = None
+    alert_webhook: str | None = None
 
     @classmethod
     def from_args(cls, args):
@@ -43,4 +44,5 @@ class Config:
             public_dashboard=args.public_dashboard,
             containment=args.containment,
             decoy_model=args.decoy_model,
+            alert_webhook=args.alert_webhook,
         )

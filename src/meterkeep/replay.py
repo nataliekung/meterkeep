@@ -16,7 +16,7 @@ from meterkeep.identity import network_of
 
 REPLAY_SECONDS = 180.0
 SIM_SPAN_SECONDS = scenario.SIM_DAYS * 86400.0
-OFFSHOMED_SHOWN = frozenset(("leaked_key",))
+OFFSHOMED_SHOWN = frozenset(("leaked_key", "scraped_key"))
 ROTATION_DELAY = timedelta(minutes=10)
 MAX_REPLACEMENTS = 10
 
@@ -65,6 +65,13 @@ def account_matches(expected, view):
         return view.get("decision") in ("challenge", "block")
     if expected == "quarantined":
         return any(key.get("quarantined_until") for key in view.get("keys", []))
+    if expected == "contained_first_request":
+        return any(
+            key.get("first_offhome")
+            and key["first_offhome"].get("decision") == "block"
+            and "canary_match" in (key["first_offhome"].get("signals") or [])
+            for key in view.get("keys", [])
+        )
     if expected == "not_above_throttle":
         return view.get("max_decision") in ("allow", "throttle")
     if expected == "blind_spot":
@@ -230,10 +237,17 @@ def _drive(target, admin_token, built, speed, sim_start, sleep, seed, run_id):
                 sleep(delay)
         previous_ts = ts
         if step.kind == "create":
+            if step.payload.get("canary"):
+                create_body = {
+                    "canary": True,
+                    "label": step.payload.get("label", ""),
+                }
+            else:
+                create_body = {"account": step.account, **step.payload}
             status, raw = _request(
                 "POST",
                 target + "/admin/keys",
-                body={"account": step.account, **step.payload},
+                body=create_body,
                 headers={
                     "Authorization": f"Bearer {admin_token}",
                     "X-Meterkeep-Sim-Time": ts.isoformat(),

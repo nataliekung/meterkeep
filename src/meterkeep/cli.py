@@ -18,15 +18,24 @@ def _data_dir():
 
 def _cmd_keys_create(args):
     keys = KeyStore(Store(_data_dir()))
-    raw_key = keys.create(
-        args.account,
-        args.plan,
-        email=args.email,
-        device_id=args.device_id,
-        payment_fingerprint=args.payment_fingerprint,
-        ip=args.ip,
-        user_agent=args.user_agent,
-    )
+    if args.canary:
+        if args.account or args.plan:
+            raise ValueError("--canary cannot be combined with --account or --plan")
+        raw_key = keys.create_canary(args.label)
+    else:
+        if not args.account:
+            raise ValueError("--account is required unless --canary is set")
+        if args.plan not in PLANS:
+            raise ValueError(f"--plan must be one of {PLANS} unless --canary is set")
+        raw_key = keys.create(
+            args.account,
+            args.plan,
+            email=args.email,
+            device_id=args.device_id,
+            payment_fingerprint=args.payment_fingerprint,
+            ip=args.ip,
+            user_agent=args.user_agent,
+        )
     print(raw_key)
     print("This key is shown once; store it now.", file=sys.stderr)
     return 0
@@ -37,7 +46,8 @@ def _cmd_keys_list(_args):
     for record in keys.all_keys():
         print(
             f"{record.key_id}\t{record.account_id}\t{record.plan}\t"
-            f"{record.key_created_at.isoformat()}"
+            f"{record.key_created_at.isoformat()}\t"
+            f"{str(record.canary).lower()}"
         )
     return 0
 
@@ -88,8 +98,10 @@ def _build_parser():
     key_commands = keys.add_subparsers(dest="keys_command", required=True)
 
     create = key_commands.add_parser("create", help="issue a new key")
-    create.add_argument("--account", required=True)
-    create.add_argument("--plan", required=True, choices=PLANS)
+    create.add_argument("--account")
+    create.add_argument("--plan", choices=PLANS)
+    create.add_argument("--canary", action="store_true")
+    create.add_argument("--label", default="")
     create.add_argument("--email")
     create.add_argument("--device-id")
     create.add_argument("--payment-fingerprint")
@@ -116,6 +128,7 @@ def _build_parser():
         "--containment", choices=("silent", "explicit"), default="silent"
     )
     serve.add_argument("--decoy-model")
+    serve.add_argument("--alert-webhook")
     serve.set_defaults(func=_cmd_serve)
 
     replay_parser = subparsers.add_parser(

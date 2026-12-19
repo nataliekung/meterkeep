@@ -5,6 +5,7 @@ WEIGHTS = {
     "trial_cycling_group": 0.4,
     "relay": 0.65,
     "canary_match": 0.9,
+    "canary_key": 1.0,
     "key_probed": 0.6,
     "hop_networks": 0.35,
     "hop_countries": 0.35,

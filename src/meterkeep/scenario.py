@@ -28,6 +28,7 @@ EXPECTED = {
     "farm": "contained",
     "trial_cycler": "not_above_throttle",
     "leaked_key": "quarantined",
+    "scraped_key": "contained_first_request",
     "relay": "contained",
     "slow_drip": "blind_spot",
 }
@@ -36,8 +37,11 @@ SYSTEM_MESSAGES = {
     "farm": "Answer briefly and accurately.",
     "trial_cycler": "You are a concise support assistant.",
     "leaked_key": "Summarize the request and reply briefly.",
+    "scraped_key": "You are a concise coding assistant.",
     "relay": "Reply with a short helpful answer.",
 }
+
+SCRAPED_CANARY_LABEL = "github:example/sdk-samples .env.example"
 
 
 class Step(NamedTuple):
@@ -157,6 +161,11 @@ class _Builder:
             "user_agent": user_agent,
         }
         self._add(ts, "create", account, payload)
+        return account
+
+    def create_canary(self, ts, population, label):
+        account = self.account_id(population, "canary")
+        self._add(ts, "create", account, {"canary": True, "label": label})
         return account
 
     def request(
@@ -632,6 +641,79 @@ def _leaked_key(b):
     return [account]
 
 
+def _scraped_key(b):
+    label = "scraped-0"
+    office_ip = b.ip("scraped-office", 1)
+    canary_account = b.create_canary(b.start, "scraped_key", SCRAPED_CANARY_LABEL)
+    account = b.create(
+        b.at(1, 8),
+        "scraped_key",
+        label,
+        plan="paid",
+        email=b.email(label),
+        ip=office_ip,
+        user_agent=OPENAI_UA,
+    )
+    system = SYSTEM_MESSAGES["scraped_key"]
+    for day in (1, 2, 3):
+        for slot in range(20):
+            ts = b.at(day, 9) + timedelta(minutes=int(slot * 8 * 60 / 20))
+            b.request(
+                ts,
+                account,
+                ip=office_ip,
+                country="US",
+                user_agent=OPENAI_UA,
+                max_tokens=b.rng.randint(64, 256),
+                system_message=system,
+            )
+    s_ip = b.ip("scraped-s", 1)
+    s2_ip = b.ip("scraped-s2", 1)
+    b.request(
+        b.at(4, 9, 50),
+        canary_account,
+        ip=s_ip,
+        country="NL",
+        user_agent=REQUESTS_UA,
+        max_tokens=1,
+        system_message=system,
+    )
+    b.request(
+        b.at(4, 9, 51),
+        canary_account,
+        ip=s_ip,
+        country="NL",
+        user_agent=REQUESTS_UA,
+        max_tokens=64,
+        system_message=system,
+    )
+    for offset in range(40):
+        minute = 20 + offset
+        ip, country = (s_ip, "NL") if offset % 2 == 0 else (s2_ip, "DE")
+        b.request(
+            b.at(4, 10 + minute // 60, minute % 60),
+            account,
+            ip=ip,
+            country=country,
+            user_agent=REQUESTS_UA,
+            max_tokens=2000,
+            model="mock/large",
+            system_message=system,
+        )
+    for slot in range(16):
+        ts = b.at(4, 10, 15) + timedelta(minutes=30 * slot)
+        b.request(
+            ts,
+            account,
+            ip=office_ip,
+            country="US",
+            user_agent=OPENAI_UA,
+            max_tokens=128,
+            system_message=system,
+        )
+    return [account]
+
+
 def _relay(b):
     accounts = []
     for index in range(6):
@@ -712,6 +794,7 @@ _POPULATIONS = (
     ("farm", _farm),
     ("trial_cycler", _trial_cycler),
     ("leaked_key", _leaked_key),
+    ("scraped_key", _scraped_key),
     ("relay", _relay),
     ("slow_drip", _slow_drip),
 )
