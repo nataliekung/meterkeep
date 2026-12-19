@@ -144,6 +144,38 @@ attacks built to slip past the current rules (stealth farms, quiet key thefts) a
 users; Meterkeep misses those two attack types entirely, and no detector was tuned for this set.
 Neither set is a measurement on real traffic, where recall will be lower.
 
+## What it saves
+
+This is an estimate, not a measurement on real traffic. It uses the replay ratio from Results and
+defaults measured in this repository; replace each assumption with your own numbers.
+
+Assumptions:
+
+- 10,000 free signups per month and 10% of them abusive (1,000 accounts). These two are assumptions
+  about your traffic; `meterkeep audit` prints the real flagged share of your own logs.
+- Each abusive account burns the default free quota of 20,000 tokens per day (measured: `free_quota`
+  default in `src/meterkeep/config.py`) for 10 days before it is stopped (assumption).
+- $0.90 per 1M tokens (measured: default price in `src/meterkeep/pricing.py`; replace with your
+  provider's rate, since the built-in prices are illustrative).
+- Silent containment serves about 1/3.5 (farm) to 1/4.7 (relay) of the attacker spend that explicit
+  containment serves (measured: the replay table in Results, $0.0270 to $0.0077 and $0.0131 to
+  $0.0028; same scripted attackers, identical across seeds 7, 11, 23 and 42).
+
+Arithmetic:
+
+- 20,000 tokens/day x 10 days = 200,000 tokens (0.2M) per abusive account.
+- 1,000 accounts x 0.2M tokens = 200M tokens, or $180 per month at $0.90 per 1M tokens.
+- How much of that $180 a gateway serves before refusing is not measured here. If explicit
+  containment serves half ($90), silent containment serves about $19 to $26 (1/3.5 to 1/4.7) and
+  avoids about $64 to $71 per month, while the attackers also stop rotating: the replay shows 0
+  rotations under silent containment against 16 under explicit.
+
+To measure it on your own logs, run `meterkeep audit` and read the headline "Flagged accounts spent
+$X of $Y in this log (Z%)": X is the spend that went to accounts Meterkeep flags, the ceiling for
+what containment can save, and the replay ratio estimates the share of it that silent containment
+avoids. The hard synthetic set shows the other side of that ceiling: farms linked by one weak
+identifier and quiet key thefts are missed (recall 0.000 on both).
+
 ## Known blind spot
 
 A **slow-drip farm** (signups spread over days, residential IPs, browser agents, human pacing, each
@@ -183,6 +215,24 @@ uses the connecting IP.
 
 The image was built and smoke-tested locally (Docker 29.5.2 via colima: `/healthz`, dashboard and
 demo loop); there is no CI pipeline building it.
+
+## Integrate in three steps
+
+1. **Change `base_url`.** Point your OpenAI-compatible client at the gateway, for example
+   `http://127.0.0.1:8787/v1` instead of your provider's URL. Pass `--upstream-url` and
+   `MK_UPSTREAM_API_KEY` so the gateway forwards to your provider (see Quick start).
+2. **Issue one Meterkeep key per end user.** From your signup flow call `POST /admin/keys` with
+   `{"account": "<user id>", "plan": "free"}` (or `meterkeep keys create --account <user id> --plan
+   free --email <email>` for a quick test). Each key is shown once and stored only as a hash; one key
+   per user is what lets quotas and account linking apply per account.
+3. **Run in shadow for a few days, then enforce.** Start with `--mode shadow` (logs the decision
+   enforce would take and changes no response), watch the dashboard and the audit report, then switch
+   to `enforce` from the dashboard or `POST /admin/mode`.
+
+Apps that call the gateway from a backend should list the backend's address in `--trusted-peer` so
+the `X-Meterkeep-End-User-IP` and `X-Meterkeep-End-User-Agent` headers are trusted; behind a platform
+proxy set `--client-ip-header` (for example `Fly-Client-IP`). Without a trusted peer the gateway uses
+the connecting IP.
 
 ## Limits
 
