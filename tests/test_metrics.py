@@ -15,8 +15,13 @@ ZERO_ALERT_LABELS = (
 
 
 @pytest.fixture(scope="session")
-def default_metrics():
-    signups, usage, truth = synth.build(days=14, accounts=400, seed=7)
+def default_dataset():
+    return synth.build(days=14, accounts=400, seed=7)
+
+
+@pytest.fixture(scope="session")
+def default_metrics(default_dataset):
+    signups, usage, truth = default_dataset
     return evaluate.evaluate(signups, usage, truth)
 
 
@@ -62,6 +67,62 @@ def test_slow_drip_blind_spot(default_metrics):
     metrics = default_metrics
     assert metrics.slow_drip_total > 0
     assert metrics.slow_drip_caught == 0
+
+
+def test_mobile_carrier_nat_not_flagged(default_dataset, default_metrics):
+    _signups, _usage, truth = default_dataset
+    mobile = [
+        account
+        for account, label in truth["accounts"].items()
+        if label == "mobile_carrier_nat"
+    ]
+    assert mobile
+    assert default_metrics.flagged_by_label.get("mobile_carrier_nat", []) == []
+
+
+def test_recall_per_farm_shape(default_dataset, default_metrics):
+    _signups, _usage, truth = default_dataset
+    flagged = set(default_metrics.flagged_by_label.get("farm", []))
+    for shape in ("farm-burn-", "farm-relay-"):
+        members = [
+            account
+            for account, label in truth["accounts"].items()
+            if label == "farm" and account.startswith(shape)
+        ]
+        assert members, shape
+        recall = sum(1 for account in members if account in flagged) / len(members)
+        assert recall >= 0.80, (shape, recall)
+
+
+def test_synthetic_populations_present(default_dataset):
+    _signups, usage, truth = default_dataset
+    labels = truth["accounts"]
+    present = set(labels.values())
+    expected = {
+        "campus",
+        "office_nat",
+        "family",
+        "reregistration",
+        "traveller",
+        "health_check",
+        "sdk_upgrade",
+        "rotating_ci",
+        "vpn",
+        "nightly_batch",
+        "workshop",
+        "steady_growth",
+        "slow_drip",
+        "normal",
+        "farm",
+        "trial_cycling",
+        "relay",
+        "stolen_key",
+    }
+    assert expected <= present, expected - present
+    sdk_models = {
+        row["model"] for row in usage if labels[row["account_id"]] == "sdk_upgrade"
+    }
+    assert {"mock/small", "mock/large"} <= sdk_models
 
 
 def test_default_dataset_meets_every_target(default_metrics):

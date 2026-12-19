@@ -289,6 +289,28 @@ def test_same_weak_kind_only_does_not_join(tmp_path):
         assert burst_engine.account_view(f"s{index}")["group"] is None
 
 
+def test_disposable_email_joins_with_second_weak_kind(tmp_path):
+    engine, keys, _ = _engine(tmp_path)
+    first = _tooling_account(keys, "d0", T0, email="alpha@mailinator.com")
+    second = _tooling_account(
+        keys, "d1", T0 + timedelta(hours=2), email="beta@mailinator.com"
+    )
+    _send(engine, first, T0 + timedelta(hours=2), ip="203.0.113.10")
+    _send(
+        engine,
+        second,
+        T0 + timedelta(hours=4),
+        ip="203.0.113.10",
+        prompt="different prompt",
+    )
+    assert engine.account_view("d1")["group"] == {
+        "id": "g:d0",
+        "verdict": None,
+        "size": 2,
+        "shared": ["disposable_email", "network"],
+    }
+
+
 def test_weak_value_shared_by_more_than_25_accounts_is_ignored(tmp_path):
     engine, keys, _ = _engine(tmp_path)
     for index in range(26):
