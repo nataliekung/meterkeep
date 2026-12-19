@@ -20,12 +20,28 @@ Behavior:
   from its `User-Agent`), so it must run on a trusted peer.
 - The page: pick a demo user (3 preset accounts with keys pasted into `demo-app/keys.local.json`,
   which is git-ignored), a chat box, streamed replies, and a model field (default `mock/small`).
+  `keys.local.json` is `{"users": [{"name": "Alice", "key": "mk_..."}, ...]}`; `server.py` reads it
+  at start, serves only the names to the page (`GET /users`) and adds the matching key as
+  `Authorization: Bearer ...` when it forwards, so keys never reach the browser. Create the keys with
+  `uv run meterkeep keys create --account demo-alice --plan free` (and `demo-bob`, `demo-carol`)
+  against the same `DATA_DIR` as the gateway. When the file is missing, `server.py` exits with a
+  message that says how to create it.
 - Error banners by `error.type`: `meterkeep_challenge` ("Please verify your account to continue"),
   `meterkeep_blocked` ("This account is blocked"), `meterkeep_quota_exceeded` ("Daily free quota
   used up"), `meterkeep_budget_exceeded` ("Daily budget reached"), `invalid_api_key` ("Unknown
   key"); any other error shows `error.message`.
+- With `"stream": true`, a refused request still comes back as plain JSON (HTTP 4xx, not SSE), so
+  the page checks the status and `Content-Type` before reading the stream.
 - No prompt or reply text is written to disk or to the console.
 
-Done when: with the gateway running, a message from the page gets a streamed reply, and a key that
-the gateway challenges shows the challenge banner. `demo-app/keys.local.json` is listed in
-`.gitignore`.
+Done when, with the gateway running as `uv run meterkeep serve --upstream mock --mode enforce
+--free-quota 300` and the demo server on port 8000:
+
+- a message from the page gets a streamed reply;
+- after four or five messages the same user sees the "Daily free quota used up" banner;
+- changing one key in `keys.local.json` to `mk_wrong` and restarting `server.py` shows the "Unknown
+  key" banner for that user;
+- `demo-app/keys.local.json` is listed in `.gitignore`.
+
+The challenge, blocked and budget banners use the same code path keyed by `error.type`; the gateway
+tests already prove the gateway returns those types.
