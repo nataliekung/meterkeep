@@ -440,7 +440,10 @@ Behavior:
   text, completion tokens are `estimate_tokens` of the streamed text, and `usage_estimated = true`.
   `cost_usd = pricing.cost(...)`; `simulated = true` when the mock answered.
 - Budget (`budget.py`; every mode; real spend only, so mock answers never count): per UTC day of the
-  request time, `reserve` and `settle` under one lock. Before forwarding a real request, price the
+  wall clock (never the simulated request time, so `--sim-clock` cannot spread real spend over
+  several days), `reserve` and `settle` under one lock. At start, spent per wall-clock day is
+  rebuilt from `events.jsonl` (sum of `cost_usd` over events with `simulated = false`, by the day of
+  `wall_ts`), so a restart never resets the cap. Before forwarding a real request, price the
   worst case with `pricing.worst_case(model, prompt_tokens_est, max_tokens)`. When spent plus
   reserved is already at or above `--daily-budget-usd`, return 429 `meterkeep_budget_exceeded`.
   When the worst case does not fit, lower `max_tokens` in the forwarded body to the largest value
@@ -627,7 +630,8 @@ Behavior:
   - `GET /admin/accounts/<id>` returns `account_id`, `plan`, `score`, `decision` and `signals` (of
     the last event; 0, `allow` and `[]` before any request), `max_decision`, `group`
     (`{"id", "verdict", "size", "shared"}` or `null`; verdict `farm` or `null`), `requests`,
-    `served` (counts per value), `cost_usd`, `avoided_usd`, and `keys`: per key `key_id`,
+    `served` (counts per value), `cost_usd`, `avoided_usd`, `signals_seen` (every signal name seen
+    on the account so far, sorted), and `keys`: per key `key_id`,
     `quarantined_until` (or `null`), `first_offhome` (`{"ts", "decision", "signals"}` of the key's
     first off-home request, or `null`) and `offhome_served` (off-home requests answered by the
     upstream or the mock). An unknown id gives 404.
@@ -679,8 +683,9 @@ Behavior:
 - Guard: the replay first creates one probe account at `sim_start` and checks that the returned
   `created_at` equals it. Otherwise it exits 2 with "the gateway does not accept simulated time from
   this host: start it with --sim-clock and --trusted-peer <this host>".
-- `run_id` defaults to the wall clock as `YYYYMMDDHHMMSS`; `sim_start` defaults to 4 days before the
-  current UTC hour. Every identifier in a run (account ids, emails, device ids, payment
+- `run_id` defaults to the wall clock as `YYYYMMDDHHMMSS`; `sim_start` defaults to 00:00 UTC four days
+  before the current UTC day, and a given `--sim-start` is floored to 00:00 UTC of its date, because
+  population times are UTC clock times and a daily drain must not be split across two UTC days. Every identifier in a run (account ids, emails, device ids, payment
   fingerprints, IP addresses) is derived from `(seed, run_id)`, so repeated runs against one
   gateway never share a value. Shared values would pile up past the 25-account infrastructure limit
   and change the results.
@@ -747,6 +752,8 @@ against an in-process gateway: mock upstream, enforce, `--sim-clock`, speed 0, t
 `DATA_DIR`. Every replay assertion here and in later tasks reads that one run):
 
 - Every account's result matches its expected code.
+- The signals column is the union of `signals_seen`: `leaked_key` shows `key_probed` and
+  `quarantined_key`, `scraped_key` shows `canary_match`.
 - On the leaked key, every request from the office network is allow, also while the key is
   quarantined (read `events.jsonl` in the fixture's `DATA_DIR`).
 - `test_slow_drip_farm_is_a_documented_blind_spot` asserts that no slow-drip account is flagged,
@@ -797,7 +804,7 @@ Behavior:
 
   `series` covers the last 30 wall-clock minutes by `wall_ts`, so replay traffic and real chat show
   in real minutes. `spend_today` is for the current UTC wall-clock day. `decisions` and `saved`
-  count since the server started. `top_accounts` holds the 10 accounts with the highest score so
+  count since the server started. `top_accounts` holds the 20 accounts with the highest score so
   far, with their last decision and every signal seen (canary accounts excluded). `groups` lists
   groups with at least 2 members.
 - Panels: requests and spend per minute (inline SVG lines, simulated spend drawn separately and
@@ -843,13 +850,16 @@ Behavior:
   error contract for everything; shadow mode never decoys; the budget refusal is never replaced.
 - `decoy.py` answers in the shape of a normal answer to that request: status 200, the same header
   names (`Content-Type`, plus `Cache-Control` for streams), the `model` field echoing the requested
-  model in the body and in every SSE chunk, and no header or text that mentions Meterkeep. Content:
+  model in the body and in every SSE chunk, and no header or text that mentions Meterkeep. A body
+  that a working key would get a 400 for (`mock.validate` fails) gets the same 400
+  `invalid_request_error` body, so an invalid probe cannot tell a decoy from a working key. Content:
   - by default `mock.complete` or `mock.stream` on the request with `max_tokens` capped at 48;
   - with `--decoy-model MODEL` and a real upstream, the request goes upstream with `model = MODEL`
     and `max_tokens` capped at 48, and the `model` field is rewritten back to the requested model.
     This cost goes through the budget; when the budget refuses or the upstream fails, use the mock.
 - Decoy events: `served = "decoy"`, `decision` as scored, `cost_usd` = the decoy's own cost (0 for
-  the mock), `simulated = pricing.is_mock(requested model)`, and
+  the mock), `simulated = pricing.is_mock(requested model) or --upstream mock` (the same rule for
+  refused events, so mock traffic is never shown as real savings), and
   `avoided_usd = pricing.worst_case(requested model, prompt_tokens_est, max_tokens,
   default_max=512)`. Decoys are never probes.
 - Adaptive attackers in the replay: `farm` and `relay` rotate. When one of their accounts gets 429
