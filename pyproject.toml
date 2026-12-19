@@ -1,0 +1,20 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "meterkeep"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+meterkeep = "meterkeep.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/meterkeep"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["slow: long runs"]
+addopts = "-m 'not slow'"
