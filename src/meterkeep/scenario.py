@@ -26,7 +26,7 @@ EXPECTED = {
     "reregistration": "allow_always",
     "workshop": "allow_always",
     "farm": "contained",
-    "trial_cycler": "not_above_throttle",
+    "trial_cycler": "trial_cycling_group",
     "leaked_key": "quarantined",
     "scraped_key": "contained_first_request",
     "relay": "contained",

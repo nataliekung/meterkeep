@@ -190,3 +190,12 @@ def test_replay_guard_rejects_gateway_without_sim_clock(tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_trial_cycler_matches_trial_cycling_group(replay_run):
+    population = replay_run.result.population("trial_cycler")
+    assert population.expected == "trial_cycling_group"
+    assert population.ok, population.mismatches
+    for account_id in population.accounts:
+        view = replay_run.result.views[account_id]
+        assert view["group"]["verdict"] == "trial_cycling"

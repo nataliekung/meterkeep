@@ -2,7 +2,7 @@ import threading
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from meterkeep import canary, linking, relay
+from meterkeep import canary, keywatch, linking, relay
 from meterkeep.clock import parse_time
 from meterkeep.identity import Identity
 from meterkeep.keys import KeyRecord
@@ -51,6 +51,15 @@ def _as_utc(ts):
     if ts.tzinfo is None:
         return ts.replace(tzinfo=UTC)
     return ts.astimezone(UTC)
+
+
+def _dominant(counts, total):
+    if total <= 0:
+        return None
+    for value, count in counts.items():
+        if count * 2 > total:
+            return value
+    return None
 
 
 def _is_probe(event):
@@ -123,12 +132,30 @@ class Engine:
         with self._lock:
             self._refresh_keys()
             signups = self.keys.signups()
-            heavy = {
-                account_id
-                for account_id, account in self._state.accounts.items()
-                if account.heavy_day and account.plan == "free"
-            }
-            self._groups = linking.build_groups(signups, heavy)
+            facts = {}
+            for account_id in signups:
+                account = self._state.accounts.get(account_id)
+                if account is None:
+                    account = AccountState(
+                        plan=signups[account_id].get("plan", "free"),
+                        created_at=parse_time(signups[account_id]["created_at"]),
+                    )
+                requests = account.requests
+                tooling = account.plan == "free" and (
+                    account.quota_speed
+                    or (requests > 0 and account.library_requests * 2 > requests)
+                )
+                facts[account_id] = linking.AccountFacts(
+                    plan=account.plan,
+                    created_at=account.created_at,
+                    heavy=account.heavy_day,
+                    tooling=tooling,
+                    first_use=account.first_use,
+                    last_use=account.last_use,
+                    dominant_prompt=_dominant(account.prompt_counts, requests),
+                    dominant_network=_dominant(account.network_counts, requests),
+                )
+            self._groups = linking.build_groups(signups, facts)
             self._links_dirty = False
 
     def _ensure_links(self):
@@ -199,6 +226,8 @@ class Engine:
             ts = _as_utc(req.ts)
             self._state.prune_account(account, ts)
             self._state.prune_key(key_state, ts)
+            if not req.key.canary:
+                self._apply_keywatch(key_state, ts)
 
             network = req.identity.network
             within_home_window = ts <= key_state.key_created_at + HOME_WINDOW
@@ -218,6 +247,8 @@ class Engine:
                 group = self._groups.get(req.key.account_id)
                 if group is not None and group["verdict"] == "farm":
                     fired.append("farm_group")
+                elif group is not None and group["verdict"] == "trial_cycling":
+                    fired.append("trial_cycling_group")
                 if self._is_relay_account(
                     req.key.account_id,
                     req.identity.network,
@@ -307,6 +338,8 @@ class Engine:
         account = self._ensure_account(event["account_id"], key_state)
         self._state.prune_account(account, ts)
         self._state.prune_key(key_state, ts)
+        if not is_canary:
+            self._apply_keywatch(key_state, ts)
 
         probe = _is_probe(event)
         event["probe"] = probe
@@ -328,6 +361,19 @@ class Engine:
         cost = float(event.get("cost_usd") or 0.0)
         account.cost_by_hour[hour] = account.cost_by_hour.get(hour, 0.0) + cost
         account.requests += 1
+        prompt_hash = event.get("prompt_hash")
+        if prompt_hash:
+            account.prompt_counts[prompt_hash] = (
+                account.prompt_counts.get(prompt_hash, 0) + 1
+            )
+        if network:
+            account.network_counts[network] = account.network_counts.get(network, 0) + 1
+        if event.get("ua_family") in relay.HTTP_LIBRARIES:
+            account.library_requests += 1
+        if account.first_use is None or ts < account.first_use:
+            account.first_use = ts
+        if account.last_use is None or ts > account.last_use:
+            account.last_use = ts
         simulated = bool(event.get("simulated"))
         self._add_dashboard_cost(event, ts, cost, simulated)
         served = event.get("served") or ""
@@ -338,11 +384,14 @@ class Engine:
             account.decoys += 1
 
         newly_heavy = False
-        if account.plan == "free" and not account.heavy_day:
-            quota = self.config.free_quota
-            if quota and account.tokens_by_day.get(day, 0) >= 0.5 * quota:
-                account.heavy_day = True
-                newly_heavy = True
+        quota = self._base_quota(account.plan)
+        if (
+            quota
+            and not account.heavy_day
+            and account.tokens_by_day.get(day, 0) >= 0.5 * quota
+        ):
+            account.heavy_day = True
+            newly_heavy = True
         if not is_canary and network and event.get("ua_family"):
             pair = (network, event["ua_family"])
             entries = relay.prune(self._state.relay_pairs.get(pair, []), ts)
@@ -390,6 +439,20 @@ class Engine:
             key_state.home_networks.add(network)
         if probe and event.get("off_home") and network:
             key_state.probes.setdefault(network, []).append(ts)
+        if probe and network and not is_canary:
+            swept = keywatch.sweep_keys(
+                self._state.network_probes, ts, event["key_id"], network
+            )
+            for swept_key_id in swept:
+                swept_state = self._ensure_key(swept_key_id)
+                until = ts + QUARANTINE_WINDOW
+                if (
+                    swept_state.quarantined_until is None
+                    or until > swept_state.quarantined_until
+                ):
+                    swept_state.quarantined_until = until
+        if not is_canary:
+            keywatch.observe(key_state, ts, event, probe)
         if event.get("off_home") and decision in ("challenge", "block"):
             until = ts + QUARANTINE_WINDOW
             if (
@@ -407,11 +470,34 @@ class Engine:
             if served in ("upstream", "mock"):
                 key_state.offhome_served += 1
 
+        if (
+            persist
+            and account.plan == "free"
+            and not is_canary
+            and (
+                account.quota_speed
+                or (
+                    account.requests > 0
+                    and account.library_requests * 2 > account.requests
+                )
+            )
+        ):
+            self._links_dirty = True
         if newly_heavy and persist:
             self.recompute_links()
 
         if persist:
             self.store.append("events", event)
+
+    def _apply_keywatch(self, key_state, ts):
+        alerted = keywatch.finalize_before(key_state, ts)
+        if not alerted:
+            return
+        if key_state.keywatch_alert_at is None:
+            key_state.keywatch_alert_at = ts
+        until = ts + QUARANTINE_WINDOW
+        if key_state.quarantined_until is None or until > key_state.quarantined_until:
+            key_state.quarantined_until = until
 
     def _add_dashboard_cost(self, event, ts, cost, simulated):
         wall_ts = parse_time(event["wall_ts"]) if event.get("wall_ts") else ts

@@ -46,6 +46,11 @@ class AccountState:
     avoided_total: float = 0.0
     heavy_day: bool = False
     decoys: int = 0
+    prompt_counts: dict[str, int] = field(default_factory=dict)
+    network_counts: dict[str, int] = field(default_factory=dict)
+    library_requests: int = 0
+    first_use: datetime | None = None
+    last_use: datetime | None = None
 
 
 @dataclass
@@ -56,6 +61,13 @@ class KeyState:
     quarantined_until: datetime | None = None
     first_offhome: dict | None = None
     offhome_served: int = 0
+    normal_networks: set[str] = field(default_factory=set)
+    normal_countries: set[str] = field(default_factory=set)
+    normal_ua_families: set[str] = field(default_factory=set)
+    normal_models: set[str] = field(default_factory=set)
+    baseline_cost_by_hour: dict[datetime, float] = field(default_factory=dict)
+    keywatch_hours: dict[datetime, dict] = field(default_factory=dict)
+    keywatch_alert_at: datetime | None = None
 
 
 class State:
@@ -63,6 +75,7 @@ class State:
         self.accounts: dict[str, AccountState] = {}
         self.keys: dict[str, KeyState] = {}
         self.relay_pairs: dict[tuple[str, str], list[tuple[datetime, str]]] = {}
+        self.network_probes: dict[str, list[tuple[datetime, str]]] = {}
 
     def prune_account(self, account, ts):
         cutoff = ts - REQUEST_WINDOW

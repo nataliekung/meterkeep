@@ -74,6 +74,8 @@ def account_matches(expected, view):
         )
     if expected == "not_above_throttle":
         return view.get("max_decision") in ("allow", "throttle")
+    if expected == "trial_cycling_group":
+        return (view.get("group") or {}).get("verdict") == "trial_cycling"
     if expected == "blind_spot":
         return view.get("max_decision") == "allow"
     raise ValueError(f"unknown expected code {expected!r}")
