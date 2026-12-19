@@ -424,6 +424,35 @@ def test_action_for_shadow_always_forwards(decision, quota_exceeded):
     assert action_for(assessment, "shadow") == "forward"
 
 
+def _confirmed_assessment(decision, quota_exceeded=False, confirmed=True):
+    assessment = _assessment(decision, quota_exceeded)
+    assessment.confirmed = confirmed
+    return assessment
+
+
+def test_action_for_silent_containment_only_decoys_confirmed_refusals():
+    unconfirmed = _confirmed_assessment("challenge", confirmed=False)
+    assert action_for(unconfirmed, "enforce", "silent") == "challenge"
+    assert action_for(unconfirmed, "enforce", "explicit") == "challenge"
+    assert action_for(unconfirmed, "shadow", "silent") == "forward"
+
+    for decision, quota_exceeded in (
+        ("block", False),
+        ("challenge", False),
+        ("allow", True),
+        ("throttle", True),
+    ):
+        confirmed = _confirmed_assessment(decision, quota_exceeded)
+        assert action_for(confirmed, "enforce", "silent") == "decoy"
+        assert action_for(confirmed, "enforce", "explicit") != "decoy"
+        assert action_for(confirmed, "shadow", "silent") == "forward"
+
+    allowed = _confirmed_assessment("allow", False)
+    assert action_for(allowed, "enforce", "silent") == "forward"
+    throttled = _confirmed_assessment("throttle", False)
+    assert action_for(throttled, "enforce", "silent") == "forward"
+
+
 class FakeUpstream:
     def __init__(self):
         self.requests = []
@@ -719,6 +748,7 @@ def test_restart_keeps_tokens_today_and_quarantine(tmp_path):
         upstream="mock",
         mode="enforce",
         sim_clock=True,
+        containment="explicit",
     )
     victim_key = KeyStore(Store(data_dir)).create("victim", "paid", created_at=T0)
 
@@ -781,6 +811,7 @@ def test_restart_keeps_tokens_today_and_quarantine(tmp_path):
         upstream="mock",
         mode="enforce",
         sim_clock=True,
+        containment="explicit",
     )
     try:
         status, raw, _ = send(

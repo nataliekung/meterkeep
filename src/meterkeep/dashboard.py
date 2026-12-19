@@ -114,6 +114,10 @@ th { color: var(--muted); font-weight: 600; }
     <h2>Savings</h2>
     <div id="saved"></div>
   </section>
+  <section class="card">
+    <h2>Silently contained</h2>
+    <div id="containment"></div>
+  </section>
   <section class="card wide">
     <h2>Top risky accounts</h2>
     <table>
@@ -226,6 +230,22 @@ th { color: var(--muted); font-weight: 600; }
     box.appendChild(make("div", "simulated part: " + money(source.simulated), "muted"));
   }
 
+  function renderContainment(containment) {
+    var box = byId("containment");
+    clear(box);
+    box.appendChild(make("div", "Containment: " + (containment.mode || "-")));
+    box.appendChild(make("div", "Decoy answers: " + (containment.decoys || 0)));
+    box.appendChild(
+      make("div", "Spend avoided: " + money(containment.avoided_usd))
+    );
+    box.appendChild(
+      make(
+        "div",
+        "Attacker accounts still sending: " + (containment.accounts || 0)
+      )
+    );
+  }
+
   function renderTopAccounts(accounts) {
     var body = byId("top-accounts");
     clear(body);
@@ -263,6 +283,7 @@ th { color: var(--muted); font-weight: 600; }
     renderSpend(data.spend_today);
     renderDecisions(data.decisions || {});
     renderSaved(data.mode, data.saved || {});
+    renderContainment(data.containment || {});
     renderTopAccounts(data.top_accounts || []);
     renderGroups(data.groups || []);
   }

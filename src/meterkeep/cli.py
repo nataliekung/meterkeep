@@ -112,6 +112,10 @@ def _build_parser():
     serve.add_argument("--free-quota", type=int, default=20000)
     serve.add_argument("--trial-quota", type=int, default=50000)
     serve.add_argument("--public-dashboard", action="store_true")
+    serve.add_argument(
+        "--containment", choices=("silent", "explicit"), default="silent"
+    )
+    serve.add_argument("--decoy-model")
     serve.set_defaults(func=_cmd_serve)
 
     replay_parser = subparsers.add_parser(

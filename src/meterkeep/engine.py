@@ -6,7 +6,7 @@ from meterkeep import linking, relay
 from meterkeep.clock import parse_time
 from meterkeep.identity import Identity
 from meterkeep.keys import KeyRecord
-from meterkeep.score import SIGNAL_ORDER, combine, decide
+from meterkeep.score import CONFIRMED_SIGNALS, SIGNAL_ORDER, combine, decide
 from meterkeep.state import (
     HOME_WINDOW,
     HOP_COUNTRIES_LIMIT,
@@ -84,6 +84,9 @@ class Engine:
         }
         self._would_save = {"real": 0.0, "simulated": 0.0}
         self._avoided = {"real": 0.0, "simulated": 0.0}
+        self._decoys = 0
+        self._decoy_avoided = 0.0
+        self._decoy_accounts: dict[str, datetime] = {}
         self._rebuild()
 
     def _base_quota(self, plan):
@@ -258,6 +261,7 @@ class Engine:
                 tokens_today = account.tokens_by_day.get(ts.date(), 0)
                 quota_exceeded = tokens_today >= effective
             max_tokens_cap = THROTTLE_MAX_TOKENS if decision == "throttle" else None
+            confirmed = any(name in CONFIRMED_SIGNALS for name in signals)
             return Assessment(
                 score=score,
                 decision=decision,
@@ -265,6 +269,7 @@ class Engine:
                 off_home=off_home,
                 quota_exceeded=quota_exceeded,
                 max_tokens_cap=max_tokens_cap,
+                confirmed=confirmed,
             )
 
     def record(self, event):
@@ -304,6 +309,8 @@ class Engine:
         account.served_counts[served] = account.served_counts.get(served, 0) + 1
         account.cost_total += cost
         account.avoided_total += float(event.get("avoided_usd") or 0.0)
+        if served == "decoy":
+            account.decoys += 1
 
         newly_heavy = False
         if account.plan == "free" and not account.heavy_day:
@@ -340,6 +347,11 @@ class Engine:
         account.signals_seen.update(signals)
         if persist:
             self._add_dashboard_decision(event, decision, simulated)
+            if served == "decoy":
+                self._decoys += 1
+                self._decoy_avoided += float(event.get("avoided_usd") or 0.0)
+                wall_ts = parse_time(event["wall_ts"]) if event.get("wall_ts") else ts
+                self._decoy_accounts[event["account_id"]] = _as_utc(wall_ts)
 
         if network and ts <= key_state.key_created_at + HOME_WINDOW:
             key_state.home_networks.add(network)
@@ -429,6 +441,12 @@ class Engine:
                 for day, totals in self._spend_by_day.items()
                 if (today - day).days <= 1
             }
+            decoy_cutoff = now - timedelta(minutes=30)
+            self._decoy_accounts = {
+                account_id: seen
+                for account_id, seen in self._decoy_accounts.items()
+                if seen >= decoy_cutoff
+            }
             canary_accounts = {
                 record.account_id
                 for record in self._key_records.values()
@@ -484,6 +502,12 @@ class Engine:
                 },
                 "top_accounts": top_accounts,
                 "groups": groups,
+                "containment": {
+                    "mode": self.config.containment,
+                    "decoys": self._decoys,
+                    "avoided_usd": self._decoy_avoided,
+                    "accounts": len(self._decoy_accounts),
+                },
             }
 
     def account_view(self, account_id):
@@ -552,5 +576,6 @@ class Engine:
                 "served": dict(account.served_counts) if account else {},
                 "cost_usd": account.cost_total if account else 0.0,
                 "avoided_usd": account.avoided_total if account else 0.0,
+                "decoys": account.decoys if account else 0,
                 "keys": keys,
             }

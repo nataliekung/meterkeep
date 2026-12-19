@@ -52,11 +52,22 @@ def create_key(keys, engine, body, ts):
 
 
 def set_mode(config, body):
-    if not isinstance(body, dict) or body.get("mode") not in ("shadow", "enforce"):
+    if not isinstance(body, dict):
         return 400, "Field 'mode' must be 'shadow' or 'enforce'."
-    config.mode = body["mode"]
+    has_mode = "mode" in body
+    has_containment = "containment" in body
+    if not has_mode and not has_containment:
+        return 400, "Field 'mode' must be 'shadow' or 'enforce'."
+    if has_mode and body.get("mode") not in ("shadow", "enforce"):
+        return 400, "Field 'mode' must be 'shadow' or 'enforce'."
+    if has_containment and body.get("containment") not in ("silent", "explicit"):
+        return 400, "Field 'containment' must be 'silent' or 'explicit'."
+    if has_mode:
+        config.mode = body["mode"]
+    if has_containment:
+        config.containment = body["containment"]
     return mode_view(config)
 
 
 def mode_view(config):
-    return {"mode": config.mode}
+    return {"mode": config.mode, "containment": config.containment}

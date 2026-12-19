@@ -13,6 +13,7 @@ REQUESTS_UA = "python-requests/2.31.0"
 
 SIM_DAYS = 4
 MAX_STEPS = 5000
+ROTATING = frozenset(("farm", "relay"))
 
 EXPECTED = {
     "normal": "allow_always",

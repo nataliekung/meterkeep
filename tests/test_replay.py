@@ -89,6 +89,53 @@ def test_fixture_run_takes_under_40_seconds(replay_run):
     assert replay_run.elapsed < 40
 
 
+def test_explicit_every_account_matches_expected_code(explicit_replay_run):
+    for population in explicit_replay_run.result.populations:
+        assert population.ok, (population.name, population.mismatches)
+
+
+def test_silent_run_has_no_rotations(replay_run):
+    for name in ("farm", "relay"):
+        assert replay_run.result.population(name).rotations == 0
+
+
+def test_explicit_run_rotates_and_spends_more_than_silent(
+    replay_run, explicit_replay_run
+):
+    silent = replay_run.result
+    explicit = explicit_replay_run.result
+    rotations = sum(explicit.population(name).rotations for name in ("farm", "relay"))
+    assert rotations >= 3
+    for name in ("farm", "relay"):
+        silent_cost = silent.population(name).attacker_cost_usd
+        explicit_cost = explicit.population(name).attacker_cost_usd
+        assert silent_cost is not None and explicit_cost is not None
+        assert silent_cost > 0
+        assert silent_cost <= 0.5 * explicit_cost
+
+
+def test_no_normal_or_lookalike_account_above_allow_in_either_run(
+    replay_run, explicit_replay_run
+):
+    for run in (replay_run, explicit_replay_run):
+        for population in run.result.populations:
+            if population.expected != "allow_always":
+                continue
+            for account_id in population.accounts:
+                view = run.result.views[account_id]
+                assert view["max_decision"] == "allow", (
+                    population.name,
+                    account_id,
+                    view,
+                )
+
+
+def test_table_has_rotations_and_attacker_cost_columns(replay_run, explicit_replay_run):
+    text = replay.format_result(explicit_replay_run.result)
+    assert "rotations" in text
+    assert "attacker_cost_usd" in text
+
+
 def test_replay_guard_rejects_gateway_without_sim_clock(tmp_path):
     data_dir = tmp_path / "data"
     config = Config(

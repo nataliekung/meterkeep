@@ -16,6 +16,10 @@ WEIGHTS = {
 
 SIGNAL_ORDER = tuple(WEIGHTS)
 
+CONFIRMED_SIGNALS = frozenset(
+    ("farm_group", "relay", "quarantined_key", "canary_match")
+)
+
 
 def combine(signals):
     remaining = 1.0

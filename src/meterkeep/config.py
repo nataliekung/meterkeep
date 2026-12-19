@@ -20,6 +20,8 @@ class Config:
     free_quota: int = 20000
     trial_quota: int = 50000
     public_dashboard: bool = False
+    containment: str = "silent"
+    decoy_model: str | None = None
 
     @classmethod
     def from_args(cls, args):
@@ -39,4 +41,6 @@ class Config:
             free_quota=args.free_quota,
             trial_quota=args.trial_quota,
             public_dashboard=args.public_dashboard,
+            containment=args.containment,
+            decoy_model=args.decoy_model,
         )

@@ -133,7 +133,7 @@ def test_admin_mode_get_and_set(tmp_path):
     try:
         status, raw = _call("GET", f"{base}/admin/mode", token="devtoken")
         assert status == 200
-        assert json.loads(raw)["mode"] == "shadow"
+        assert json.loads(raw) == {"mode": "shadow", "containment": "silent"}
         status, raw = _call(
             "POST",
             f"{base}/admin/mode",
@@ -141,13 +141,38 @@ def test_admin_mode_get_and_set(tmp_path):
             token="devtoken",
         )
         assert status == 200
-        assert json.loads(raw)["mode"] == "enforce"
+        assert json.loads(raw) == {"mode": "enforce", "containment": "silent"}
         status, raw = _call("GET", f"{base}/admin/mode", token="devtoken")
         assert json.loads(raw)["mode"] == "enforce"
+        status, raw = _call(
+            "POST",
+            f"{base}/admin/mode",
+            body={"containment": "explicit"},
+            token="devtoken",
+        )
+        assert status == 200
+        assert json.loads(raw) == {"mode": "enforce", "containment": "explicit"}
+        status, raw = _call("GET", f"{base}/admin/mode", token="devtoken")
+        assert json.loads(raw) == {"mode": "enforce", "containment": "explicit"}
+        status, raw = _call(
+            "POST",
+            f"{base}/admin/mode",
+            body={"mode": "shadow", "containment": "silent"},
+            token="devtoken",
+        )
+        assert status == 200
+        assert json.loads(raw) == {"mode": "shadow", "containment": "silent"}
         status, _ = _call(
             "POST",
             f"{base}/admin/mode",
             body={"mode": "bogus"},
+            token="devtoken",
+        )
+        assert status == 400
+        status, _ = _call(
+            "POST",
+            f"{base}/admin/mode",
+            body={"containment": "bogus"},
             token="devtoken",
         )
         assert status == 400

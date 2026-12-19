@@ -20,16 +20,17 @@ class ReplayRun:
     elapsed: float
 
 
-@pytest.fixture(scope="session")
-def replay_run(tmp_path_factory):
+def _run_replay(tmp_path_factory, run_id, **config_overrides):
     data_dir = tmp_path_factory.mktemp("replay") / "data"
-    config = Config(
-        data_dir=str(data_dir),
-        admin_token="replaytoken",
-        upstream="mock",
-        mode="enforce",
-        sim_clock=True,
-    )
+    values = {
+        "data_dir": str(data_dir),
+        "admin_token": "replaytoken",
+        "upstream": "mock",
+        "mode": "enforce",
+        "sim_clock": True,
+    }
+    values.update(config_overrides)
+    config = Config(**values)
     server = make_server(
         config,
         data_dir,
@@ -49,11 +50,21 @@ def replay_run(tmp_path_factory):
             "replaytoken",
             speed=0,
             seed=7,
-            run_id="fixture-run-1",
+            run_id=run_id,
             sim_start=SIM_START,
         )
         elapsed = time.monotonic() - started
-        yield ReplayRun(result=result, data_dir=data_dir, elapsed=elapsed)
+        return ReplayRun(result=result, data_dir=data_dir, elapsed=elapsed)
     finally:
         server.shutdown()
         server.server_close()
+
+
+@pytest.fixture(scope="session")
+def replay_run(tmp_path_factory):
+    return _run_replay(tmp_path_factory, "fixture-run-1")
+
+
+@pytest.fixture(scope="session")
+def explicit_replay_run(tmp_path_factory):
+    return _run_replay(tmp_path_factory, "fixture-explicit-1", containment="explicit")

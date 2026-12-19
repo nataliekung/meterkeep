@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlparse
 
-from meterkeep import admin, dashboard, mock, pricing
+from meterkeep import admin, dashboard, decoy, mock, pricing
 from meterkeep.budget import Budget
 from meterkeep.clock import request_time
 from meterkeep.engine import Engine, Request
@@ -122,12 +122,16 @@ def action_for(assessment, mode, containment="explicit"):
     if mode == "shadow":
         return "forward"
     if assessment.decision == "block":
-        return "block"
-    if assessment.decision == "challenge":
-        return "challenge"
-    if assessment.quota_exceeded:
-        return "quota"
-    return "forward"
+        action = "block"
+    elif assessment.decision == "challenge":
+        action = "challenge"
+    elif assessment.quota_exceeded:
+        action = "quota"
+    else:
+        return "forward"
+    if containment == "silent" and assessment.confirmed:
+        return "decoy"
+    return action
 
 
 class GatewayServer(ThreadingHTTPServer):
@@ -402,7 +406,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
             signals=list(assessment.signals),
             score=assessment.score,
         )
-        action = action_for(assessment, config.mode)
+        action = action_for(assessment, config.mode, config.containment)
         try:
             if action == "forward":
                 forward_body = body
@@ -416,6 +420,12 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 self._serve(
                     path, forward_body, model, forward_max, prompt_text, ts, event
                 )
+            elif action == "decoy":
+                event["avoided_usd"] = pricing.worst_case(
+                    model, prompt_tokens_est, max_tokens, default_max=512
+                )
+                event["simulated"] = pricing.is_mock(model)
+                self._serve_decoy(path, body, model, prompt_text, ts, event)
             else:
                 self._refuse(action, model, max_tokens, prompt_tokens_est, event)
         finally:
@@ -442,6 +452,196 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 model, prompt_tokens_est, max_tokens, default_max=512
             )
         self._error(status, error_type, message)
+
+    def _serve_decoy(self, path, body, model, prompt_text, ts, event):
+        config = self.server.config
+        decoy_model = config.decoy_model
+        if (
+            decoy_model
+            and config.upstream != "mock"
+            and self._serve_decoy_upstream(
+                path, body, model, decoy_model, prompt_text, ts, event
+            )
+        ):
+            return
+        self._serve_decoy_mock(path, body, model, ts, event)
+
+    def _serve_decoy_mock(self, path, body, model, ts, event):
+        decoy_body = decoy.capped_body(body, model)
+        event["max_tokens"] = decoy_body["max_tokens"]
+        if decoy_body.get("stream") is True:
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-cache")
+                self.end_headers()
+            except (BrokenPipeError, ConnectionResetError):
+                event["client_disconnected"] = True
+            usage = None
+            pieces = []
+            if not event["client_disconnected"]:
+                for chunk in decoy.stream(path, body, ts, model):
+                    try:
+                        self.wfile.write(chunk)
+                        self.wfile.flush()
+                    except (BrokenPipeError, ConnectionResetError):
+                        event["client_disconnected"] = True
+                        break
+                    line = chunk.decode()
+                    if not line.startswith("data: "):
+                        continue
+                    payload = line[len("data: ") :].strip()
+                    if payload == "[DONE]":
+                        continue
+                    try:
+                        data = json.loads(payload)
+                    except ValueError:
+                        continue
+                    found = _usage_from(data)
+                    if found is not None:
+                        usage = found
+                    for choice in data.get("choices", []) or []:
+                        pieces.append(_chunk_text(choice))
+            self._bill(model, "", usage, "".join(pieces), event)
+            event["cost_usd"] = 0
+            event.update(status=200, upstream_status=200, served="decoy")
+            return
+
+        result = decoy.complete(path, body, ts, model)
+        usage = _usage_from(result)
+        self._bill(model, "", usage, _completion_text(path, result), event)
+        event["cost_usd"] = 0
+        event.update(status=200, upstream_status=200, served="decoy")
+        raw = json.dumps(result).encode()
+        try:
+            self._send(200, raw)
+        except (BrokenPipeError, ConnectionResetError):
+            event["client_disconnected"] = True
+
+    def _serve_decoy_upstream(
+        self, path, body, model, decoy_model, prompt_text, ts, event
+    ):
+        config = self.server.config
+        api_key = config.fireworks_api_key
+        if not api_key:
+            return False
+        decoy_body = decoy.capped_body(body, decoy_model)
+        day = ts.date().isoformat()
+        prompt_tokens_est = pricing.estimate_tokens(prompt_text)
+        reservation = self.server.budget.reserve(
+            day, decoy_model, prompt_tokens_est, decoy_body["max_tokens"]
+        )
+        if reservation is None:
+            return False
+        reserved_usd, allowed_max = reservation
+        if allowed_max != decoy_body["max_tokens"]:
+            decoy_body["max_tokens"] = allowed_max
+        event["max_tokens"] = decoy_body["max_tokens"]
+        target_suffix = "/chat/completions" if path == CHAT_PATH else "/completions"
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        }
+        payload = json.dumps(decoy_body).encode()
+        actual_cost = 0.0
+        try:
+            conn = None
+            try:
+                conn, base_path = self._connect(self.server.upstream_base)
+                conn.request(
+                    "POST", base_path + target_suffix, body=payload, headers=headers
+                )
+                response = conn.getresponse()
+            except (OSError, http.client.HTTPException):
+                if conn is not None:
+                    conn.close()
+                return False
+            try:
+                if not 200 <= response.status < 300:
+                    response.read()
+                    return False
+                if decoy_body.get("stream") is True:
+                    actual_cost = self._relay_decoy_stream(
+                        response, path, model, decoy_model, prompt_text, event
+                    )
+                else:
+                    actual_cost = self._relay_decoy_plain(
+                        response, path, model, decoy_model, prompt_text, event
+                    )
+                return True
+            finally:
+                try:
+                    response.close()
+                finally:
+                    conn.close()
+        finally:
+            self.server.budget.settle(day, reserved_usd, actual_cost)
+
+    def _relay_decoy_plain(
+        self, response, path, requested_model, decoy_model, prompt_text, event
+    ):
+        raw = response.read()
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            parsed = {}
+        data = parsed if isinstance(parsed, dict) else {}
+        usage = _usage_from(data)
+        self._bill(decoy_model, prompt_text, usage, _completion_text(path, data), event)
+        event.update(status=200, upstream_status=200, served="decoy")
+        try:
+            self._send(200, decoy.rewrite_response(raw, requested_model))
+        except (BrokenPipeError, ConnectionResetError):
+            event["client_disconnected"] = True
+        return event["cost_usd"]
+
+    def _relay_decoy_stream(
+        self, response, path, requested_model, decoy_model, prompt_text, event
+    ):
+        usage = None
+        pieces = []
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+        except (BrokenPipeError, ConnectionResetError):
+            event["client_disconnected"] = True
+            self._bill(decoy_model, prompt_text, None, "", event)
+            event.update(status=200, upstream_status=200, served="decoy")
+            return event["cost_usd"]
+        while True:
+            try:
+                line = response.readline()
+            except (OSError, http.client.HTTPException):
+                break
+            if not line:
+                break
+            out = line
+            text = line.decode(errors="replace")
+            if text.startswith("data:"):
+                payload = text[len("data:") :].strip()
+                if payload and payload != "[DONE]":
+                    try:
+                        data = json.loads(payload)
+                    except ValueError:
+                        data = None
+                    if isinstance(data, dict):
+                        found = _usage_from(data)
+                        if found is not None:
+                            usage = found
+                        for choice in data.get("choices", []) or []:
+                            pieces.append(_chunk_text(choice))
+                        out = decoy.rewrite_event(line, requested_model)
+            try:
+                self.wfile.write(out)
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                event["client_disconnected"] = True
+                break
+        self._bill(decoy_model, prompt_text, usage, "".join(pieces), event)
+        event.update(status=200, upstream_status=200, served="decoy")
+        return event["cost_usd"]
 
     def _serve(self, path, body, model, max_tokens, prompt_text, ts, event):
         config = self.server.config

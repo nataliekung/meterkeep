@@ -45,6 +45,7 @@ class AccountState:
     cost_total: float = 0.0
     avoided_total: float = 0.0
     heavy_day: bool = False
+    decoys: int = 0
 
 
 @dataclass
