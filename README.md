@@ -118,7 +118,7 @@ refusal and sign up a replacement):
 | `--containment explicit` | 16 (10 + 6) | $0.0270 / $0.0131 |
 
 Spend is simulated (mock models), but the ratio is the point: under silent containment the attackers
-keep using burned accounts and cost 3.5x (farm) and 4.7x (relay) less. Seeds 7, 11, 23 and 42 print
+keep using burned accounts and cost 3.5x (farm) and 4.6x (relay) less. Seeds 7, 11, 23 and 42 print
 identical tables under both modes: the seed moves request times and normal users' token counts,
 while the attacker scripts are fixed, so these figures describe the scripted attackers, not a sample.
 
@@ -157,7 +157,7 @@ Assumptions:
   default in `src/meterkeep/config.py`) for 10 days before it is stopped (assumption).
 - $0.90 per 1M tokens (measured: default price in `src/meterkeep/pricing.py`; replace with your
   provider's rate, since the built-in prices are illustrative).
-- Silent containment serves about 1/3.5 (farm) to 1/4.7 (relay) of the attacker spend that explicit
+- Silent containment serves about 1/3.5 (farm) to 1/4.6 (relay) of the attacker spend that explicit
   containment serves (measured: the replay table in Results, $0.0270 to $0.0077 and $0.0131 to
   $0.0028; same scripted attackers, identical across seeds 7, 11, 23 and 42).
 
@@ -166,7 +166,7 @@ Arithmetic:
 - 20,000 tokens/day x 10 days = 200,000 tokens (0.2M) per abusive account.
 - 1,000 accounts x 0.2M tokens = 200M tokens, or $180 per month at $0.90 per 1M tokens.
 - How much of that $180 a gateway serves before refusing is not measured here. If explicit
-  containment serves half ($90), silent containment serves about $19 to $26 (1/3.5 to 1/4.7) and
+  containment serves half ($90), silent containment serves about $19 to $26 (1/3.5 to 1/4.6) and
   avoids about $64 to $71 per month, while the attackers also stop rotating: the replay shows 0
   rotations under silent containment against 16 under explicit.
 
@@ -251,7 +251,7 @@ store the attacker's /24 or /48 network, never the full IP, and reports escape e
 ## Tests
 
 ```bash
-uv run --with pytest python -m pytest -q          # default run, under a minute
+uv run --with pytest python -m pytest -q          # default run, about a minute or two
 uv run --with pytest python -m pytest -q -m slow  # full-scale synthetic metrics
 ```
 
