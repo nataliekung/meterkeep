@@ -505,6 +505,11 @@ class Engine:
             return
         if key_state.keywatch_alert_at is None:
             key_state.keywatch_alert_at = ts
+            key_state.keywatch_alert_hour = alerted[0][0]
+        for _hour, reasons in alerted:
+            for reason in reasons:
+                if reason not in key_state.keywatch_alert_signals:
+                    key_state.keywatch_alert_signals.append(reason)
         until = ts + QUARANTINE_WINDOW
         if key_state.quarantined_until is None or until > key_state.quarantined_until:
             key_state.quarantined_until = until
@@ -717,9 +722,62 @@ class Engine:
 class Findings:
     flagged_accounts: dict[str, datetime] = field(default_factory=dict)
     alerted_keys: dict[str, datetime] = field(default_factory=dict)
+    key_alerts: dict[str, dict] = field(default_factory=dict)
+    groups: list[dict] = field(default_factory=list)
+    relays: list[dict] = field(default_factory=list)
 
 
 VERDICT_SIGNALS = ("farm_group", "trial_cycling_group", "relay")
+
+
+def _record_key_alert(findings, key_id, alert_ts, hour, signals):
+    findings.alerted_keys.setdefault(key_id, alert_ts)
+    entry = findings.key_alerts.setdefault(key_id, {"hour": hour, "signals": []})
+    for name in signals:
+        if name not in entry["signals"]:
+            entry["signals"].append(name)
+
+
+def _record_relays(findings_relays, engine, account_id, identity, ts):
+    current_pair = (
+        (identity.network, identity.ua_family)
+        if identity.network and identity.ua_family
+        else None
+    )
+    pairs = set(engine._state.account_pairs.get(account_id, {}))
+    if current_pair is not None:
+        pairs.add(current_pair)
+    signups = None
+
+    def plan_of(other_id):
+        account = engine._state.accounts.get(other_id)
+        if account is not None:
+            return account.plan
+        nonlocal signups
+        if signups is None:
+            signups = engine.keys.signups()
+        row = signups.get(other_id)
+        return row.get("plan", "free") if row else "free"
+
+    for pair in pairs:
+        entries = relay.prune(engine._state.relay_pairs.get(pair, []), ts)
+        if pair == current_pair:
+            entries.append((ts, account_id))
+        if not relay.is_relay(entries, pair[1], plan_of):
+            continue
+        accounts = {owner for _when, owner in entries}
+        hours = {hour_of(when) for when, _owner in entries}
+        existing = findings_relays.get(pair)
+        if existing is None or (len(accounts), len(hours)) > (
+            existing["accounts"],
+            existing["hours"],
+        ):
+            findings_relays[pair] = {
+                "network": pair[0],
+                "ua_family": pair[1],
+                "accounts": len(accounts),
+                "hours": len(hours),
+            }
 
 
 def _is_tooling_account(account):
@@ -803,6 +861,7 @@ def run_offline(signups, usage, config):
         records = {record.key_id: record for record in keys.all_keys()}
         findings = Findings()
         first_event = {}
+        relay_pairs = {}
 
         ordered = sorted(usage, key=lambda row: parse_time(row["ts"]))
         for row in ordered:
@@ -832,13 +891,37 @@ def run_offline(signups, usage, config):
                 identity=identity,
                 prompt_hash=prompt_hash,
             )
+            key_state = engine._state.keys.get(record.key_id)
+            before_keywatch = (
+                key_state.keywatch_alert_at if key_state is not None else None
+            )
             assessment = engine.assess(req)
+            key_state = engine._state.keys.get(record.key_id)
+            if key_state is not None and key_state.keywatch_alert_at != before_keywatch:
+                hour = key_state.keywatch_alert_hour or hour_of(ts)
+                _record_key_alert(
+                    findings,
+                    record.key_id,
+                    ts,
+                    hour,
+                    key_state.keywatch_alert_signals,
+                )
+            if "relay" in assessment.signals:
+                _record_relays(relay_pairs, engine, record.account_id, identity, ts)
             account_id = record.account_id
             first_event.setdefault(account_id, ts)
             if assessment.decision in ("challenge", "block") or any(
                 name in VERDICT_SIGNALS for name in assessment.signals
             ):
                 findings.flagged_accounts.setdefault(account_id, ts)
+            if assessment.off_home and assessment.decision in ("challenge", "block"):
+                _record_key_alert(
+                    findings,
+                    record.key_id,
+                    ts,
+                    hour_of(ts),
+                    assessment.signals,
+                )
             event = _offline_event(
                 row, record, identity, prompt_hash, assessment, ts, config
             )
@@ -865,7 +948,7 @@ def run_offline(signups, usage, config):
                 swept = {owner for _when, owner in entries}
                 if len(swept) >= keywatch.SWEEP_MIN_KEYS:
                     for key_id in swept:
-                        findings.alerted_keys.setdefault(key_id, ts)
+                        _record_key_alert(findings, key_id, ts, hour_of(ts), ["sweep"])
 
         engine.recompute_links()
         for account_id, group in engine._groups.items():
@@ -874,4 +957,18 @@ def run_offline(signups, usage, config):
                     account_id,
                     first_event.get(account_id, datetime.min.replace(tzinfo=UTC)),
                 )
+        unique_groups = {}
+        for group in engine._groups.values():
+            unique_groups[group["id"]] = {
+                "id": group["id"],
+                "verdict": group["verdict"],
+                "size": group["size"],
+                "shared": list(group["shared"]),
+                "members": list(group["members"]),
+            }
+        findings.groups = sorted(unique_groups.values(), key=lambda item: item["id"])
+        findings.relays = sorted(
+            relay_pairs.values(),
+            key=lambda item: (item["network"], item["ua_family"]),
+        )
         return findings

@@ -68,6 +68,8 @@ class KeyState:
     baseline_cost_by_hour: dict[datetime, float] = field(default_factory=dict)
     keywatch_hours: dict[datetime, dict] = field(default_factory=dict)
     keywatch_alert_at: datetime | None = None
+    keywatch_alert_hour: datetime | None = None
+    keywatch_alert_signals: list[str] = field(default_factory=list)
 
 
 class State:

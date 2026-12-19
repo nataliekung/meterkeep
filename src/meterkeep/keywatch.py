@@ -69,32 +69,35 @@ def baseline_p95(key_state):
     return values[max(0, index)]
 
 
-def _hour_alerts(stats, key_state, p95):
+def _hour_reasons(stats, key_state, p95):
     new_infra = (
         stats["new_network"]
         or len(stats["new_countries"]) >= NEW_COUNTRIES_MIN
         or bool(stats["new_ua"])
     )
     if not new_infra:
-        return False
+        return []
+    reasons = []
     if stats["probes"] >= PROBE_MIN:
-        return True
+        reasons.append("keywatch_probes")
     cost = stats["cost"]
-    if cost <= 0:
-        return False
-    if cost > COST_MULTIPLIER * p95:
-        return True
-    new_model_cost = sum(
-        value
-        for model, value in stats["model_costs"].items()
-        if model not in key_state.normal_models
-    )
-    return new_model_cost > 0.5 * cost
+    if cost > 0:
+        if cost > COST_MULTIPLIER * p95:
+            reasons.append("keywatch_cost_spike")
+        new_model_cost = sum(
+            value
+            for model, value in stats["model_costs"].items()
+            if model not in key_state.normal_models
+        )
+        if new_model_cost > 0.5 * cost:
+            reasons.append("keywatch_new_model")
+    return reasons
 
 
 def finalize_before(key_state, ts):
     """Evaluate completed clock hours strictly before ``ts`` and return the
-    hours that alerted. Hours are popped so each is evaluated once."""
+    ``(hour, reasons)`` pairs that alerted. Hours are popped so each is
+    evaluated once."""
     hour = hour_of(ts)
     pending = sorted(h for h in key_state.keywatch_hours if h < hour)
     if not pending:
@@ -103,8 +106,9 @@ def finalize_before(key_state, ts):
     alerted = []
     for old_hour in pending:
         stats = key_state.keywatch_hours.pop(old_hour)
-        if _hour_alerts(stats, key_state, p95):
-            alerted.append(old_hour)
+        reasons = _hour_reasons(stats, key_state, p95)
+        if reasons:
+            alerted.append((old_hour, reasons))
     return alerted
 
 

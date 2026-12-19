@@ -3,7 +3,7 @@ import os
 import secrets
 import sys
 
-from meterkeep import evaluate, replay, synth
+from meterkeep import audit, evaluate, replay, synth
 from meterkeep.config import Config
 from meterkeep.gateway import make_server, start_demo_loop
 from meterkeep.keys import PLANS, KeyStore
@@ -114,6 +114,18 @@ def _cmd_eval(args):
     return 0 if metrics.all_targets_met else 1
 
 
+def _cmd_audit(args):
+    findings = audit.run_audit(args.signups, args.usage, args.out)
+    print(
+        f"flagged {len(findings['flagged_accounts'])} accounts and "
+        f"{len(findings['alerted_keys'])} keys; "
+        f"{len(findings['groups'])} linked groups, "
+        f"{len(findings['relays'])} relays; "
+        f"wrote {args.out}/findings.json and {args.out}/report.html"
+    )
+    return 0
+
+
 def _build_parser():
     parser = argparse.ArgumentParser(prog="meterkeep")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -183,6 +195,14 @@ def _build_parser():
     )
     eval_parser.add_argument("--data", default="data/synth")
     eval_parser.set_defaults(func=_cmd_eval)
+
+    audit_parser = subparsers.add_parser(
+        "audit", help="audit exported signup and usage logs offline"
+    )
+    audit_parser.add_argument("--signups", required=True)
+    audit_parser.add_argument("--usage", required=True)
+    audit_parser.add_argument("--out", default="report/")
+    audit_parser.set_defaults(func=_cmd_audit)
     return parser
 
 
