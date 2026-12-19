@@ -31,6 +31,7 @@ class Metrics:
     flagged_by_label: dict[str, list[str]] = field(default_factory=dict)
     alerted_keys_by_label: dict[str, list[str]] = field(default_factory=dict)
     targets_met: dict[str, bool] = field(default_factory=dict)
+    hard: bool = False
 
     @property
     def all_targets_met(self):
@@ -154,6 +155,7 @@ def evaluate(signups, usage, truth, config=None):
         flagged_by_label=flagged_by_label,
         alerted_keys_by_label=alerted_keys_by_label,
         targets_met=targets,
+        hard=bool(truth.get("hard")),
     )
 
 
@@ -213,5 +215,13 @@ def format_metrics(metrics):
         f"of {metrics.slow_drip_total} (target 0) "
         f"{_status(metrics.slow_drip_caught == 0)}"
     )
-    lines.append("all targets met" if metrics.all_targets_met else "targets not met")
+    if metrics.hard:
+        lines.append("hard set: yes")
+    if metrics.all_targets_met:
+        lines.append("all targets met")
+    elif metrics.hard:
+        missed = sorted(name for name, ok in metrics.targets_met.items() if not ok)
+        lines.append("targets missed: " + ", ".join(missed))
+    else:
+        lines.append("targets not met")
     return "\n".join(lines)

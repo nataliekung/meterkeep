@@ -1,5 +1,6 @@
 import itertools
 import json
+import re
 import threading
 import urllib.error
 import urllib.request
@@ -240,6 +241,39 @@ def test_script_account_id_is_plain_json_and_page_has_no_innerhtml(tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def _page_source():
+    from meterkeep.dashboard import page
+
+    return page()
+
+
+def test_savings_headline_sums_real_and_simulated():
+    source = _page_source()
+    assert "var total = real + simulated;" in source
+    assert '"Enforce would have saved "' in source
+    assert '"Enforce avoided "' in source
+    assert '"simulated " + money(simulated) + ", real " + money(real)' in source
+
+
+def test_chart_titles_distinct_colors_and_baseline():
+    source = _page_source()
+    assert "Requests per minute" in source
+    assert "Spend per minute (USD)" in source
+
+    def stroke(selector):
+        pattern = re.escape(selector) + r"\s*\{[^}]*stroke:\s*([^;]+);"
+        match = re.search(pattern, source)
+        assert match, selector
+        return match.group(1).strip()
+
+    requests = stroke("#requests-chart polyline")
+    real = stroke("#spend-chart polyline.real")
+    simulated = stroke("#spend-chart polyline.simulated")
+    assert len({requests, real, simulated}) == 3
+    assert "stroke-dasharray" in source
+    assert 'createElementNS(NS, "line")' in source
 
 
 def _record_event(engine, key, *, wall_ts, **overrides):

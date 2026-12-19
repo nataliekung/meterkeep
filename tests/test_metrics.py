@@ -132,6 +132,59 @@ def test_synth_files_and_eval_cli(tmp_path, capsys):
     assert "account recall" in output
 
 
+def test_hard_synth_labels_and_eval_output(tmp_path, capsys):
+    out = tmp_path / "hard"
+    code = main(
+        [
+            "synth",
+            "--hard",
+            "--days",
+            "7",
+            "--accounts",
+            "300",
+            "--seed",
+            "7",
+            "--out",
+            str(out),
+        ]
+    )
+    assert code == 0
+    truth = json.loads((out / "truth.json").read_text())
+    labels = set(truth["accounts"].values())
+    for label in ("stealth_farm", "quiet_theft", "small_office", "noisy_normal"):
+        assert label in labels, label
+    quiet_keys = [
+        key
+        for key, info in truth["keys"].items()
+        if info.get("stolen")
+        and truth["accounts"].get(info["account_id"]) == "quiet_theft"
+    ]
+    assert quiet_keys
+    assert all(truth["keys"][key].get("theft_time") for key in quiet_keys)
+
+    capsys.readouterr()
+    code = main(["eval", "--data", str(out)])
+    output = capsys.readouterr().out
+    assert code == 0
+    assert "hard set: yes" in output
+    for line in (
+        "account recall:",
+        "account false-positive rate:",
+        "recall farm:",
+        "recall trial_cycling:",
+        "recall relay:",
+        "recall stolen_key:",
+        "recall stealth_farm:",
+        "recall quiet_theft:",
+        "stolen-key recall:",
+        "stolen-key false-positive rate:",
+        "median alert lag minutes:",
+        "naive shared /24 false-positive rate:",
+        "slow-drip accounts caught:",
+    ):
+        assert line in output, line
+
+
 @pytest.mark.slow
 def test_full_scale_metrics(full_metrics):
     metrics = full_metrics

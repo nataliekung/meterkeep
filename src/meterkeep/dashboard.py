@@ -11,11 +11,13 @@ PAGE = """<!doctype html>
   color-scheme: light dark;
   --bg: #f5f6f8; --fg: #16181d; --muted: #5b6270; --card: #ffffff;
   --border: #d8dce3; --accent: #2563eb; --sim: #d97706; --warn: #b91c1c;
+  --req: #374151;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #111318; --fg: #e8eaf0; --muted: #9aa2b1; --card: #1a1d24;
     --border: #2c313c; --accent: #60a5fa; --sim: #fbbf24; --warn: #f87171;
+    --req: #d1d5db;
   }
 }
 * { box-sizing: border-box; }
@@ -57,9 +59,11 @@ svg { width: 100%; height: 140px; display: block; }
   content: ""; display: inline-block; width: 14px; height: 3px;
   margin-right: 4px; vertical-align: middle; background: currentColor;
 }
-.key.requests, .key.real { color: var(--accent); }
+.key.requests { color: var(--req); }
+.key.real { color: var(--accent); }
 .key.simulated { color: var(--sim); }
-#requests-chart polyline { stroke: var(--accent); }
+.chart-title { font-size: 12px; color: var(--muted); margin: 6px 0 2px; }
+#requests-chart polyline { stroke: var(--req); }
 #spend-chart polyline.real { stroke: var(--accent); }
 #spend-chart polyline.simulated { stroke: var(--sim); stroke-dasharray: 5 3; }
 .bar {
@@ -96,7 +100,9 @@ th { color: var(--muted); font-weight: 600; }
       <span class="key real">real spend</span>
       <span class="key simulated">simulated spend</span>
     </div>
+    <div class="chart-title">Requests per minute</div>
     <svg id="requests-chart" viewBox="0 0 600 140" preserveAspectRatio="none"></svg>
+    <div class="chart-title">Spend per minute (USD)</div>
     <svg id="spend-chart" viewBox="0 0 600 140" preserveAspectRatio="none"></svg>
     <div id="series-note" class="muted"></div>
   </section>
@@ -175,6 +181,14 @@ th { color: var(--muted); font-weight: 600; }
       });
     });
     if (max <= 0) { max = 1; }
+    var baseline = document.createElementNS(NS, "line");
+    baseline.setAttribute("x1", pad);
+    baseline.setAttribute("x2", width - pad);
+    baseline.setAttribute("y1", height - pad);
+    baseline.setAttribute("y2", height - pad);
+    baseline.setAttribute("stroke", "var(--border)");
+    baseline.setAttribute("stroke-width", "1");
+    svg.appendChild(baseline);
     var step = series.length > 1 ? (width - 2 * pad) / (series.length - 1) : 0;
     lines.forEach(function (line) {
       var points = [];
@@ -232,9 +246,12 @@ th { color: var(--muted); font-weight: 600; }
     var box = byId("saved");
     clear(box);
     var source = mode === "shadow" ? saved.would_save_usd : saved.avoided_usd;
-    var prefix = mode === "shadow" ? "enforce would have saved " : "avoided ";
-    box.appendChild(make("div", prefix + money(source.real)));
-    box.appendChild(make("div", "simulated part: " + money(source.simulated), "muted"));
+    var real = Number((source && source.real) || 0);
+    var simulated = Number((source && source.simulated) || 0);
+    var total = real + simulated;
+    var prefix = mode === "shadow" ? "Enforce would have saved " : "Enforce avoided ";
+    box.appendChild(make("div", prefix + money(total)));
+    box.appendChild(make("div", "simulated " + money(simulated) + ", real " + money(real), "muted"));
   }
 
   function renderContainment(containment) {

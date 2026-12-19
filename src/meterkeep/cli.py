@@ -97,7 +97,7 @@ def _cmd_replay(args):
 
 def _cmd_synth(args):
     signups, usage, truth = synth.build(
-        days=args.days, accounts=args.accounts, seed=args.seed
+        days=args.days, accounts=args.accounts, seed=args.seed, hard=args.hard
     )
     synth.write(args.out, signups, usage, truth)
     print(
@@ -111,7 +111,7 @@ def _cmd_eval(args):
     signups, usage, truth = evaluate.load_data(args.data)
     metrics = evaluate.evaluate(signups, usage, truth)
     print(evaluate.format_metrics(metrics))
-    return 0 if metrics.all_targets_met else 1
+    return 0 if metrics.hard or metrics.all_targets_met else 1
 
 
 def _cmd_audit(args):
@@ -188,6 +188,7 @@ def _build_parser():
     synth_parser.add_argument("--accounts", type=int, default=1400)
     synth_parser.add_argument("--seed", type=int, default=7)
     synth_parser.add_argument("--out", default="data/synth")
+    synth_parser.add_argument("--hard", action="store_true")
     synth_parser.set_defaults(func=_cmd_synth)
 
     eval_parser = subparsers.add_parser(

@@ -11,13 +11,22 @@ from meterkeep.scenario import BROWSER_UA, HTTPX_UA, OPENAI_UA, REQUESTS_UA
 BASE_ACCOUNTS = 1400
 MAX_ROWS = 300_000
 
-ABUSE_LABELS = ("farm", "trial_cycling", "relay", "stolen_key")
+ABUSE_LABELS = (
+    "farm",
+    "trial_cycling",
+    "relay",
+    "stolen_key",
+    "stealth_farm",
+    "quiet_theft",
+)
 BLIND_SPOT_LABEL = "slow_drip"
 
 _FARM_PROMPT = "Answer briefly and accurately."
 _TRIAL_PROMPT = "You are a concise support assistant."
 _LEAKED_PROMPT = "Summarize the request and reply briefly."
 _RELAY_PROMPT = "Reply with a short helpful answer."
+_STEALTH_PROMPT = "Process this request quietly and briefly."
+_QUIET_PROMPT = "Summarize the note in one line."
 
 
 def _hash_text(text):
@@ -819,7 +828,185 @@ def _stolen_keys(b, count):
             )
 
 
-def build(days=30, accounts=1400, seed=7):
+def _stealth_farms(b, groups, size):
+    base = b.day_start(1, 2)
+    slot = 0
+    for group in range(groups):
+        prompt_hash = _hash_text(f"{_STEALTH_PROMPT} {group}")
+        for index in range(size):
+            created = base + timedelta(hours=2 * slot)
+            slot += 1
+            ip = b.ip(b.network(), 1)
+            account, key = b.create(
+                "stealth",
+                created,
+                "free",
+                "stealth_farm",
+                email=f"stealth-{group}-{index}@example.com",
+                ip=ip,
+                user_agent=HTTPX_UA,
+            )
+            for step in range(19):
+                b.request(
+                    created + timedelta(minutes=5 + 5 * step),
+                    account,
+                    key,
+                    ip=ip,
+                    country="US",
+                    user_agent=HTTPX_UA,
+                    max_tokens=1000,
+                    prompt_hash=prompt_hash,
+                )
+
+
+def _quiet_thefts(b, count):
+    prompt_hash = _hash_text(_QUIET_PROMPT)
+    attack_day = min(4, b.days)
+    for _index in range(count):
+        office_ip = b.ip(b.network(), 1)
+        created = b.day_start(1, 8)
+        account, key = b.create(
+            "quiet",
+            created,
+            "paid",
+            "quiet_theft",
+            ip=office_ip,
+            user_agent=OPENAI_UA,
+            stolen=True,
+        )
+        for day in range(1, b.days + 1):
+            for slot in range(12):
+                ts = b.day_start(day, 9) + timedelta(seconds=int(slot * 8 * 3600 / 12))
+                b.request(
+                    ts,
+                    account,
+                    key,
+                    ip=office_ip,
+                    country="US",
+                    user_agent=OPENAI_UA,
+                    max_tokens=b.rng.randint(64, 256),
+                    prompt_hash=prompt_hash,
+                )
+        if b.days < 4:
+            continue
+        net = b.network()
+        theft_time = b.day_start(attack_day, 10, 0)
+        b.truth_keys[key]["theft_time"] = theft_time.isoformat()
+        for slot in range(10):
+            b.request(
+                theft_time + timedelta(minutes=5 * slot),
+                account,
+                key,
+                ip=b.ip(net, 1),
+                country="BR",
+                user_agent=OPENAI_UA,
+                max_tokens=100,
+                prompt_hash=prompt_hash,
+            )
+
+
+def _small_office(b, groups, size=5):
+    for group in range(groups):
+        net = b.network()
+        accounts = []
+        for index in range(size):
+            ip = b.ip(net, index + 1)
+            account, key = b.create(
+                "small-office",
+                b.start,
+                "free",
+                "small_office",
+                email=f"small-office-{group}-{index}@example.com",
+                ip=ip,
+                user_agent=HTTPX_UA,
+            )
+            accounts.append((account, key, ip))
+        for day in range(1, b.days + 1):
+            for hour in range(2, 22):
+                for index, (account, key, ip) in enumerate(accounts):
+                    b.request(
+                        b.day_start(day, hour) + timedelta(minutes=10 + index),
+                        account,
+                        key,
+                        ip=ip,
+                        country="US",
+                        user_agent=HTTPX_UA,
+                        max_tokens=128,
+                    )
+
+
+def _noisy_normal(b, http_count, switch_count):
+    for index in range(http_count):
+        ip = b.ip(b.network(), 1)
+        created = b.start + timedelta(hours=3 + 4 * index)
+        account, key = b.create(
+            "noisy-http",
+            created,
+            "free",
+            "noisy_normal",
+            email=f"noisy-http-{index}@example.com",
+            ip=ip,
+            user_agent=HTTPX_UA,
+        )
+        for day in range(1, b.days + 1):
+            times = _spread(
+                b.rng, b.day_start(day), 86400, b.rng.randint(3, 15), min_gap=120
+            )
+            for ts in times:
+                if ts < created:
+                    continue
+                b.request(
+                    ts,
+                    account,
+                    key,
+                    ip=ip,
+                    country="US",
+                    user_agent=HTTPX_UA,
+                    max_tokens=b.rng.randint(64, 256),
+                )
+    switch_day = min(4, b.days)
+    for index in range(switch_count):
+        home_ip = b.ip(b.network(), 1)
+        account, key = b.create(
+            "noisy-hop",
+            b.start,
+            "free",
+            "noisy_normal",
+            email=f"noisy-hop-{index}@example.com",
+            ip=home_ip,
+            user_agent=BROWSER_UA,
+        )
+        away_nets = [b.network() for _ in range(3)]
+        for day in range(1, b.days + 1):
+            if day == switch_day:
+                for minute, net, country in (
+                    (10, away_nets[0], "DE"),
+                    (30, away_nets[1], "FR"),
+                    (50, away_nets[2], "NL"),
+                ):
+                    b.request(
+                        b.day_start(day, 10, minute),
+                        account,
+                        key,
+                        ip=b.ip(net, 1),
+                        country=country,
+                        user_agent=BROWSER_UA,
+                        max_tokens=64,
+                    )
+                continue
+            for ts in _spread(b.rng, b.day_start(day, 9), 8 * 3600, 6):
+                b.request(
+                    ts,
+                    account,
+                    key,
+                    ip=home_ip,
+                    country="US",
+                    user_agent=BROWSER_UA,
+                    max_tokens=b.rng.randint(64, 256),
+                )
+
+
+def build(days=30, accounts=1400, seed=7, hard=False):
     """Return (signups, usage, truth) for a synthetic multi-day dataset."""
     if days < 1:
         raise ValueError("days must be at least 1")
@@ -853,6 +1040,13 @@ def build(days=30, accounts=1400, seed=7):
     relay_groups = _scaled(10, factor)
     stolen_count = _scaled(60, factor)
 
+    stealth_groups = _scaled(10, factor, 2) if hard else 0
+    stealth_size = _scaled(5, factor, 3) if hard else 0
+    quiet_count = _scaled(10, factor, 1) if hard else 0
+    small_office_groups = _scaled(2, factor, 1) if hard else 0
+    noisy_http_count = _scaled(10, factor, 2) if hard else 0
+    noisy_hop_count = _scaled(10, factor, 2) if hard else 0
+
     fixed = (
         campus_groups * campus_size
         + family_groups * 3
@@ -873,6 +1067,11 @@ def build(days=30, accounts=1400, seed=7):
         + cycler_groups * 3
         + relay_groups * 6
         + stolen_count
+        + stealth_groups * stealth_size
+        + quiet_count
+        + small_office_groups * 5
+        + noisy_http_count
+        + noisy_hop_count
     )
     normal_count = max(1, accounts - fixed)
 
@@ -895,11 +1094,18 @@ def build(days=30, accounts=1400, seed=7):
     _trial_cycler(b, cycler_groups)
     _relay(b, relay_groups)
     _stolen_keys(b, stolen_count)
+    if hard:
+        _stealth_farms(b, stealth_groups, stealth_size)
+        _quiet_thefts(b, quiet_count)
+        _small_office(b, small_office_groups)
+        _noisy_normal(b, noisy_http_count, noisy_hop_count)
     _normal(b, normal_count)
 
     b.signups.sort(key=lambda row: (row["created_at"], row["account_id"]))
     b.usage.sort(key=lambda row: (row["ts"], row["account_id"]))
     truth = {"accounts": b.truth_accounts, "keys": b.truth_keys}
+    if hard:
+        truth["hard"] = True
     return b.signups, b.usage, truth
 
 
