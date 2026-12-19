@@ -95,7 +95,9 @@ refusal and sign up a replacement):
 | `--containment explicit` | 16 (10 + 6) | $0.0270 / $0.0131 |
 
 Spend is simulated (mock models), but the ratio is the point: under silent containment the attackers
-keep using burned accounts and cost 3.5x (farm) and 4.7x (relay) less.
+keep using burned accounts and cost 3.5x (farm) and 4.7x (relay) less. Seeds 7, 11, 23 and 42 print
+identical tables under both modes: the seed moves request times and normal users' token counts,
+while the attacker scripts are fixed, so these figures describe the scripted attackers, not a sample.
 
 Synthetic logs with ground truth, 1,400 accounts over 30 days (`meterkeep synth --days 30
 --accounts 1400 --seed 7 [--hard]`, then `meterkeep eval`):
