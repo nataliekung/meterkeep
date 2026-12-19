@@ -52,6 +52,24 @@ for Together, or `http://127.0.0.1:8000/v1` for a self-hosted vLLM, and put its 
 Start in `--mode shadow` (logs what enforce would do, changes no response), then switch to
 `enforce` from the dashboard or `POST /admin/mode`.
 
+## Drop in with the OpenAI SDK
+
+Point the official OpenAI Python SDK at the gateway; nothing else changes:
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:8787/v1", api_key=key)
+reply = client.chat.completions.create(
+    model="mock/small", messages=[{"role": "user", "content": "hello"}]
+)
+```
+
+Streaming works the same way (`stream=True`). Meterkeep refusals arrive as `openai.APIStatusError`
+(`RateLimitError` for 429): read `e.status_code` and the `type` in `e.body`
+(`meterkeep_quota_exceeded`, `meterkeep_challenge`). [examples/openai_sdk.py](examples/openai_sdk.py)
+runs both calls and that error handling: `uv run --with openai python examples/openai_sdk.py`.
+
 ## See it catch attacks
 
 ```bash
