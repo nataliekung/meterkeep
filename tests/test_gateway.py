@@ -673,3 +673,69 @@ def test_body_limits_and_bad_json(tmp_path, upstream):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_budget_day_uses_wall_clock_with_sim_time(tmp_path, upstream):
+    server, base, data_dir = _start(
+        tmp_path, upstream.base, daily_budget_usd=0.005, sim_clock=True
+    )
+    try:
+        key = _key(data_dir)
+        body = _chat("hi", max_tokens=4000)
+        status, _, _ = _post(
+            f"{base}/v1/chat/completions",
+            body,
+            key=key,
+            headers={"X-Meterkeep-Sim-Time": "2026-12-01T09:00:00Z"},
+        )
+        assert status == 200
+        assert upstream.requests[-1]["body"]["max_tokens"] == 4000
+
+        status, _, _ = _post(
+            f"{base}/v1/chat/completions",
+            body,
+            key=key,
+            headers={"X-Meterkeep-Sim-Time": "2026-12-05T09:00:00Z"},
+        )
+        assert status == 200
+        lowered = upstream.requests[-1]["body"]["max_tokens"]
+        assert 0 < lowered < 4000
+
+        count = len(upstream.requests)
+        status, raw, _ = _post(
+            f"{base}/v1/chat/completions",
+            body,
+            key=key,
+            headers={"X-Meterkeep-Sim-Time": "2026-12-09T09:00:00Z"},
+        )
+        assert status == 429
+        assert json.loads(raw)["error"]["type"] == "meterkeep_budget_exceeded"
+        assert len(upstream.requests) == count
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_budget_survives_restart(tmp_path, upstream):
+    server, base, data_dir = _start(tmp_path, upstream.base, daily_budget_usd=0.005)
+    try:
+        key = _key(data_dir)
+        body = _chat("hi", max_tokens=4000)
+        statuses = [
+            _post(f"{base}/v1/chat/completions", body, key=key)[0] for _ in range(3)
+        ]
+        assert statuses[-1] == 429
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    server, base, _ = _start(tmp_path, upstream.base, daily_budget_usd=0.005)
+    try:
+        count = len(upstream.requests)
+        status, raw, _ = _post(f"{base}/v1/chat/completions", body, key=key)
+        assert status == 429
+        assert json.loads(raw)["error"]["type"] == "meterkeep_budget_exceeded"
+        assert len(upstream.requests) == count
+    finally:
+        server.shutdown()
+        server.server_close()

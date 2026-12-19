@@ -199,3 +199,76 @@ def test_trial_cycler_matches_trial_cycling_group(replay_run):
     for account_id in population.accounts:
         view = replay_run.result.views[account_id]
         assert view["group"]["verdict"] == "trial_cycling"
+
+
+def test_sim_start_defaults_and_floors_to_midnight():
+    now = datetime(2026, 12, 19, 13, 45, tzinfo=UTC)
+    assert replay.sim_start_time(None, now=now) == datetime(
+        2026, 12, 15, 0, 0, tzinfo=UTC
+    )
+    assert replay.sim_start_time("2026-12-01T13:30:00Z") == SIM_START
+    assert replay.sim_start_time(datetime(2026, 12, 1, 13, 30, tzinfo=UTC)) == SIM_START
+
+
+def test_run_replay_floors_sim_start_before_guard(monkeypatch):
+    seen = {}
+
+    def fake_check(target, admin_token, seed, run_id, sim_start):
+        seen["sim_start"] = sim_start
+        raise replay.ReplayError("stop", exit_code=2)
+
+    monkeypatch.setattr(replay, "_check_sim_time", fake_check)
+    with pytest.raises(replay.ReplayError):
+        replay.run_replay(
+            "http://127.0.0.1:1",
+            "token",
+            speed=0,
+            seed=7,
+            run_id="floored",
+            sim_start="2026-12-01T13:30:00Z",
+        )
+    assert seen["sim_start"] == SIM_START
+
+
+def test_floored_start_keeps_daily_drains_on_one_utc_date():
+    built = scenario.build(7, "floored", replay.sim_start_time("2026-12-01T13:30:00Z"))
+    dates_by_account = {}
+    for step in built.steps:
+        if step.kind != "request":
+            continue
+        dates_by_account.setdefault(step.account, set()).add(step.ts.date())
+    for population in built.populations:
+        if population.name not in ("farm", "trial_cycler"):
+            continue
+        expected_days = 1 if population.name == "trial_cycler" else 3
+        for account_id in population.accounts:
+            assert len(dates_by_account[account_id]) == expected_days
+
+
+def test_signals_column_is_union_of_signals_seen(replay_run):
+    leaked = replay_run.result.population("leaked_key")
+    assert "key_probed" in leaked.signals
+    assert "quarantined_key" in leaked.signals
+    scraped = replay_run.result.population("scraped_key")
+    assert "canary_match" in scraped.signals
+
+
+def test_top_accounts_covers_all_populations(replay_run):
+    top = replay_run.snapshot["top_accounts"]
+    assert len(top) == 20
+    top_ids = {entry["account_id"] for entry in top}
+    for name in ("farm", "relay", "leaked_key", "scraped_key"):
+        accounts = set(replay_run.result.population(name).accounts)
+        assert top_ids & accounts, name
+
+
+def test_saved_avoided_real_is_zero_and_refused_mock_is_simulated(replay_run):
+    assert replay_run.snapshot["saved"]["avoided_usd"]["real"] == 0
+    events = Store(replay_run.data_dir).read("events")
+    refused = [
+        event
+        for event in events
+        if event["served"] == "refused" and event["model"].startswith("mock/")
+    ]
+    assert refused
+    assert all(event["simulated"] is True for event in refused)

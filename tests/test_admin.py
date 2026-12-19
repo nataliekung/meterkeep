@@ -202,6 +202,7 @@ def test_admin_account_view_groups_and_quarantine(tmp_path):
         assert view["score"] == 0
         assert view["decision"] == "allow"
         assert view["signals"] == []
+        assert view["signals_seen"] == []
         assert view["max_decision"] == "allow"
         assert view["requests"] == 0
         assert view["served"] == {}
@@ -269,6 +270,9 @@ def test_admin_account_view_groups_and_quarantine(tmp_path):
         assert status == 200
         view = json.loads(raw)
         assert view["max_decision"] in ("challenge", "block")
+        assert "key_probed" in view["signals_seen"]
+        assert "hop_countries" in view["signals_seen"]
+        assert view["signals_seen"] == sorted(view["signals_seen"])
         assert view["requests"] == 12
         assert view["served"]["mock"] == 11
         assert view["served"]["refused"] == 1

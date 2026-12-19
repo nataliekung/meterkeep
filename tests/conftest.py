@@ -18,6 +18,7 @@ class ReplayRun:
     result: replay.ReplayResult
     data_dir: Path
     elapsed: float
+    snapshot: dict
 
 
 def _run_replay(tmp_path_factory, run_id, **config_overrides):
@@ -54,7 +55,10 @@ def _run_replay(tmp_path_factory, run_id, **config_overrides):
             sim_start=SIM_START,
         )
         elapsed = time.monotonic() - started
-        return ReplayRun(result=result, data_dir=data_dir, elapsed=elapsed)
+        snapshot = server.engine.snapshot()
+        return ReplayRun(
+            result=result, data_dir=data_dir, elapsed=elapsed, snapshot=snapshot
+        )
     finally:
         server.shutdown()
         server.server_close()

@@ -97,6 +97,20 @@ def _request(method, url, body=None, headers=None, timeout=30):
         raise ReplayError(f"request to {url} failed: {exc}") from exc
 
 
+def sim_start_time(sim_start=None, now=None):
+    if sim_start is None:
+        now = now or datetime.now(UTC)
+        return now.astimezone(UTC).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        ) - timedelta(days=scenario.SIM_DAYS)
+    if isinstance(sim_start, str):
+        sim_start = parse_time(sim_start)
+    if sim_start.tzinfo is None:
+        sim_start = sim_start.replace(tzinfo=UTC)
+    sim_start = sim_start.astimezone(UTC)
+    return sim_start.replace(hour=0, minute=0, second=0, microsecond=0)
+
+
 def _check_sim_time(target, admin_token, seed, run_id, sim_start):
     status, raw = _request(
         "POST",
@@ -328,7 +342,7 @@ def _collect(target, admin_token, populations, rotations, replacements):
             cost_total += float(view.get("cost_usd") or 0.0)
             decision = view.get("decision", "allow")
             decisions[decision] = decisions.get(decision, 0) + 1
-            signals.update(view.get("signals") or [])
+            signals.update(view.get("signals_seen") or [])
             for key in view.get("keys", []):
                 offhome_total += int(key.get("offhome_served") or 0)
             if not account_matches(population.expected, view):
@@ -371,15 +385,7 @@ def run_replay(
     target = target.rstrip("/")
     if run_id is None:
         run_id = datetime.now(UTC).strftime("%Y%m%d%H%M%S")
-    if sim_start is None:
-        sim_start = datetime.now(UTC).replace(
-            minute=0, second=0, microsecond=0
-        ) - timedelta(days=scenario.SIM_DAYS)
-    elif isinstance(sim_start, str):
-        sim_start = parse_time(sim_start)
-    if sim_start.tzinfo is None:
-        sim_start = sim_start.replace(tzinfo=UTC)
-    sim_start = sim_start.astimezone(UTC)
+    sim_start = sim_start_time(sim_start)
 
     _check_sim_time(target, admin_token, seed, run_id, sim_start)
     built = scenario.build(seed, run_id, sim_start, real_model=real_model)

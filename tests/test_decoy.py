@@ -376,3 +376,48 @@ def test_decoy_model_falls_back_to_mock_when_upstream_unavailable(tmp_path, upst
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_decoy_invalid_body_matches_working_key_400(tmp_path, upstream):
+    server, base, data_dir = _start(tmp_path, upstream.base)
+    try:
+        farm_keys = _confirmed_farm(base)
+        clean_key = _create(base, "clean", device_id="dev-clean")
+        status, raw, _ = _call(
+            "POST",
+            f"{base}/admin/keys",
+            body={"canary": True, "label": "test"},
+            token="devtoken",
+            headers={"X-Meterkeep-Sim-Time": T0.isoformat()},
+        )
+        assert status == 200
+        canary_payload = json.loads(raw)
+        canary_key = canary_payload["key"]
+
+        invalid = {"model": "mock/small"}
+        sent_at = T0 + timedelta(minutes=2)
+        clean_status, clean_raw, _ = _send(base, clean_key, sent_at, invalid)
+        assert clean_status == 400
+        for key in (canary_key, farm_keys[0]):
+            status, raw, _ = _send(base, key, sent_at, invalid)
+            assert status == 400
+            assert raw == clean_raw
+        assert upstream.requests == []
+
+        events = _events(data_dir)
+        canary_id = f"canary-{canary_payload['key_id']}"
+        canary_events = [event for event in events if event["account_id"] == canary_id]
+        assert len(canary_events) == 1
+        assert canary_events[0]["served"] == "decoy"
+        assert canary_events[0]["status"] == 400
+        assert canary_events[0]["cost_usd"] == 0
+        assert len(Store(data_dir).read("canary")) == 1
+
+        farm_event = events[-1]
+        assert farm_event["account_id"] == "farm-0"
+        assert farm_event["served"] == "decoy"
+        assert farm_event["status"] == 400
+        assert farm_event["cost_usd"] == 0
+    finally:
+        server.shutdown()
+        server.server_close()

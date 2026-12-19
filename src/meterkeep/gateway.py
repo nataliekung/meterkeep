@@ -146,6 +146,7 @@ class GatewayServer(ThreadingHTTPServer):
         self.keys = KeyStore(self.store)
         self.engine = Engine(self.store, self.keys, config)
         self.budget = Budget(config.daily_budget_usd)
+        self.budget.load_spent(self.store.read("events"))
         self.upstream_base = upstream_base
 
 
@@ -416,10 +417,10 @@ class GatewayHandler(BaseHTTPRequestHandler):
             avoided_usd=pricing.worst_case(
                 model, prompt_tokens_est, max_tokens, default_max=512
             ),
-            simulated=pricing.is_mock(model),
+            simulated=pricing.is_mock(model) or config.upstream == "mock",
         )
         try:
-            self._serve_decoy(path, body, model, prompt_text, ts, event)
+            self._serve_decoy(path, body, model, prompt_text, ts, wall_ts, event)
         finally:
             if config.mode == "shadow":
                 event["would_save_usd"] = event["cost_usd"]
@@ -495,14 +496,21 @@ class GatewayHandler(BaseHTTPRequestHandler):
                     forward_max = cap
                     event["max_tokens"] = cap
                 self._serve(
-                    path, forward_body, model, forward_max, prompt_text, ts, event
+                    path,
+                    forward_body,
+                    model,
+                    forward_max,
+                    prompt_text,
+                    ts,
+                    wall_ts,
+                    event,
                 )
             elif action == "decoy":
                 event["avoided_usd"] = pricing.worst_case(
                     model, prompt_tokens_est, max_tokens, default_max=512
                 )
-                event["simulated"] = pricing.is_mock(model)
-                self._serve_decoy(path, body, model, prompt_text, ts, event)
+                event["simulated"] = pricing.is_mock(model) or config.upstream == "mock"
+                self._serve_decoy(path, body, model, prompt_text, ts, wall_ts, event)
             else:
                 self._refuse(action, model, max_tokens, prompt_tokens_est, event)
         finally:
@@ -523,21 +531,37 @@ class GatewayHandler(BaseHTTPRequestHandler):
         else:
             status, error_type = 429, "meterkeep_quota_exceeded"
             message = "Daily quota reached."
-        event.update(status=status, served="refused", error_type=error_type)
+        event.update(
+            status=status,
+            served="refused",
+            error_type=error_type,
+            simulated=(pricing.is_mock(model) or self.server.config.upstream == "mock"),
+        )
         if action in ("block", "challenge"):
             event["avoided_usd"] = pricing.worst_case(
                 model, prompt_tokens_est, max_tokens, default_max=512
             )
         self._error(status, error_type, message)
 
-    def _serve_decoy(self, path, body, model, prompt_text, ts, event):
+    def _serve_decoy(self, path, body, model, prompt_text, ts, wall_ts, event):
+        error = mock.validate(path, body)
+        if error is not None:
+            event.update(
+                status=400,
+                upstream_status=400,
+                served="decoy",
+                error_type="invalid_request_error",
+                cost_usd=0,
+            )
+            self._error(400, "invalid_request_error", error)
+            return
         config = self.server.config
         decoy_model = config.decoy_model
         if (
             decoy_model
             and config.upstream != "mock"
             and self._serve_decoy_upstream(
-                path, body, model, decoy_model, prompt_text, ts, event
+                path, body, model, decoy_model, prompt_text, ts, wall_ts, event
             )
         ):
             return
@@ -596,14 +620,14 @@ class GatewayHandler(BaseHTTPRequestHandler):
             event["client_disconnected"] = True
 
     def _serve_decoy_upstream(
-        self, path, body, model, decoy_model, prompt_text, ts, event
+        self, path, body, model, decoy_model, prompt_text, ts, wall_ts, event
     ):
         config = self.server.config
         api_key = config.fireworks_api_key
         if not api_key:
             return False
         decoy_body = decoy.capped_body(body, decoy_model)
-        day = ts.date().isoformat()
+        day = wall_ts.astimezone(UTC).date().isoformat()
         prompt_tokens_est = pricing.estimate_tokens(prompt_text)
         reservation = self.server.budget.reserve(
             day, decoy_model, prompt_tokens_est, decoy_body["max_tokens"]
@@ -720,7 +744,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
         event.update(status=200, upstream_status=200, served="decoy")
         return event["cost_usd"]
 
-    def _serve(self, path, body, model, max_tokens, prompt_text, ts, event):
+    def _serve(self, path, body, model, max_tokens, prompt_text, ts, wall_ts, event):
         config = self.server.config
         mock_path = pricing.is_mock(model) or config.upstream == "mock"
         if mock_path:
@@ -728,7 +752,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 path, body, model, max_tokens, prompt_text, ts, event
             )
         return self._serve_upstream(
-            path, body, model, max_tokens, prompt_text, ts, event
+            path, body, model, max_tokens, prompt_text, ts, wall_ts, event
         )
 
     def _bill(self, model, prompt_text, usage, completion_text, event):
@@ -817,7 +841,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
             )
         return conn, parsed.path.rstrip("/")
 
-    def _serve_upstream(self, path, body, model, max_tokens, prompt_text, ts, event):
+    def _serve_upstream(
+        self, path, body, model, max_tokens, prompt_text, ts, wall_ts, event
+    ):
         config = self.server.config
         api_key = config.fireworks_api_key
         if not api_key:
@@ -830,7 +856,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 502, "meterkeep_upstream_error", "Upstream request failed."
             )
 
-        day = ts.date().isoformat()
+        day = wall_ts.astimezone(UTC).date().isoformat()
         prompt_tokens_est = pricing.estimate_tokens(prompt_text)
         forward_body = body
         reservation = self.server.budget.reserve(

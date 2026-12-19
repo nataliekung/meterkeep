@@ -593,7 +593,7 @@ class Engine:
             ]
             ranked.sort(key=lambda item: (-item[1].max_score, item[0]))
             top_accounts = []
-            for account_id, account in ranked[:10]:
+            for account_id, account in ranked[:20]:
                 seen = account.signals_seen
                 signals = [name for name in SIGNAL_ORDER if name in seen]
                 signals.extend(sorted(seen - set(SIGNAL_ORDER)))
@@ -713,6 +713,7 @@ class Engine:
                 "served": dict(account.served_counts) if account else {},
                 "cost_usd": account.cost_total if account else 0.0,
                 "avoided_usd": account.avoided_total if account else 0.0,
+                "signals_seen": sorted(account.signals_seen) if account else [],
                 "decoys": account.decoys if account else 0,
                 "keys": keys,
             }

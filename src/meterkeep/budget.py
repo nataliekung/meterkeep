@@ -1,7 +1,9 @@
 import math
 import threading
+from datetime import UTC
 
 from meterkeep import pricing
+from meterkeep.clock import parse_time
 
 _TOLERANCE = 1e-12
 
@@ -14,6 +16,18 @@ class Budget:
         self._lock = threading.Lock()
         self._spent = {}
         self._reserved = {}
+
+    def load_spent(self, events):
+        with self._lock:
+            for event in events:
+                if event.get("simulated"):
+                    continue
+                cost = float(event.get("cost_usd") or 0.0)
+                if cost <= 0:
+                    continue
+                wall_ts = parse_time(event.get("wall_ts") or event["ts"])
+                day = wall_ts.astimezone(UTC).date().isoformat()
+                self._spent[day] = self._spent.get(day, 0.0) + cost
 
     def _used(self, day):
         return self._spent.get(day, 0.0) + self._reserved.get(day, 0.0)
